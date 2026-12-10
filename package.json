@@ -1,0 +1,74 @@
+{
+  "name": "agent-foundry",
+  "version": "0.4.1",
+  "description": "Model-independent orchestrator for coding agents (Claude Code, Codex, DeepSeek, ...) with worktrees, review, tests and approval gates.",
+  "type": "module",
+  "bin": {
+    "foundry": "bin/foundry.js"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit && tsc --noEmit -p gui",
+    "start": "node src/cli.ts",
+    "dash": "node src/cli.ts dash",
+    "build": "bun scripts/build.ts",
+    "build:linux": "bun scripts/build.ts bun-linux-x64",
+    "build:mac": "bun scripts/build.ts bun-darwin-arm64",
+    "gui:build": "node scripts/build-gui.mjs",
+    "gui": "node scripts/build-gui.mjs && electron .",
+    "gui:dist": "node scripts/build-gui.mjs --production && electron-builder --win nsis",
+    "test:sessions": "node scripts/test-sessions.mjs"
+  },
+  "engines": {
+    "node": ">=23.6"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "bun": "^1.4.5",
+    "electron": "^45.6.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "ink": "^8.0.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "main": "dist-gui/main.cjs",
+  "productName": "Agent Foundry",
+  "author": "Matt Cabrices",
+  "build": {
+    "appId": "dev.foundry.agent",
+    "productName": "Agent Foundry",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist-gui/**/*",
+      "!dist-gui/**/*.map",
+      "package.json",
+      "!node_modules/**"
+    ],
+    "asarUnpack": [
+      "dist-gui/mcp.cjs"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Agent Foundry"
+    }
+  }
+}

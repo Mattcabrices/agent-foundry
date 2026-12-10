@@ -1,0 +1,85 @@
+/** Regression checks use a fake agent adapter and disposable git repos; no model/network calls. */
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { Foundry } from '../src/foundry.ts';
+import { writeInitFiles } from '../src/config.ts';
+import { adapterFor } from '../src/agents/index.ts';
+import { quotaExhausted } from '../src/availability.ts';
+import * as g from '../src/git.ts';
+
+const root = mkdtempSync(join(process.env.FOUNDRY_TEST_ROOT ?? tmpdir(), 'foundry-sessions-'));
+const repo = join(root, 'repo'); mkdirSync(repo);
+g.git(repo, ['init', '-q', '-b', 'main']);
+g.git(repo, ['config', 'user.name', 'Foundry Regression']);
+g.git(repo, ['config', 'user.email', 'regression@localhost']);
+writeInitFiles(repo); writeFileSync(join(repo, 'README.md'), 'fixture\n');
+g.git(repo, ['add', '-A']); g.git(repo, ['commit', '-qm', 'fixture']);
+const calls = []; let quota = false;
+const adapter = adapterFor('codex'); const original = adapter.run;
+adapter.run = async (req) => {
+  calls.push({ ...req });
+  if (quota) return { ok: false, exitCode: 1, summary: "You've hit your limit · resets 2am", error: 'usage limit reached', durationMs: 10 };
+  if (req.mode === 'write') writeFileSync(join(req.cwd, `change-${calls.length}.txt`), req.prompt);
+  return { ok: true, exitCode: 0, sessionId: `session-${req.name}`, summary: 'Implemented request. VERDICT: APPROVE', durationMs: 10 };
+};
+function configured() {
+  const f = new Foundry(repo);
+  const agent = { kind: 'codex', command: process.execPath };
+  f.cfg = { ...f.cfg, agents: { alpha: agent, beta: agent }, defaultAgent: 'alpha', defaultReviewer: 'alpha', reviewMode: 'none', requireReview: false, requireTests: false, worktreeRoot: join(root, 'trees'), budget: {} };
+  return f;
+}
+try {
+  assert(quotaExhausted({ ok: false, summary: "You've hit your limit · resets 2am" }));
+  assert(!quotaExhausted({ ok: false, error: '429 requests per minute; retry later' }));
+  assert(!quotaExhausted({ ok: false, error: 'ECONNREFUSED' }));
+  const f = configured();
+  writeFileSync(join(repo, '.foundry', 'config.json'), JSON.stringify(f.cfg));
+  g.git(repo, ['add', '.foundry/config.json']); g.git(repo, ['commit', '-qm', 'fixture agent settings']);
+  const initialMain = g.headSha(repo);
+  const task = await f.run('Implement initial task');
+  await f.fix(task.id, { message: 'Remember the empty-input requirement' });
+  assert.equal(f.store.list().length, 1);
+  assert.equal(g.headSha(repo), initialMain, 'follow-up must not require applying to main');
+  assert.equal(calls.at(-1).resumeSessionId, 'session-alpha');
+  const beforeQuota = calls.length; quota = true;
+  await f.fix(task.id, { message: 'Continue please' });
+  assert.equal(calls.length, beforeQuota + 1, 'quota exhaustion must not retry a fresh agent session');
+  assert.equal(f.agentStatus('alpha').usable, false);
+  assert.equal(f.pickReviewer('beta'), 'beta', 'review routing must skip a quota-disabled agent');
+  quota = false;
+  await f.fix(task.id, { agent: 'beta', message: 'Take over here' });
+  assert.match(calls.at(-1).prompt, /Remember the empty-input requirement/);
+  assert.equal(f.store.get(task.id).agent, 'beta');
+  f.approve(task.id);
+  assert(existsSync(task.worktree), 'applying should retain the conversation worktree');
+  const appliedMain = g.headSha(repo);
+  await f.fix(task.id, { message: 'One more improvement after applying' });
+  assert.equal(g.headSha(repo), appliedMain, 'continuing an applied session must not change main');
+  assert.equal(f.store.get(task.id).id, task.id);
+  assert.equal(f.store.get(task.id).baseSha, appliedMain);
+  assert.equal(f.agentStatus('alpha').usable, false, 'session blocks survive apply and continuation');
+  assert.equal(calls.at(-1).resumeSessionId, 'session-beta');
+  f.approve(task.id);
+  g.removeWorktree(repo, task.worktree); g.deleteBranch(repo, task.branch);
+  await f.fix(task.id, { message: 'Restore a legacy closed session' });
+  assert(existsSync(task.worktree));
+  assert.equal(f.store.list().length, 1, 'legacy continuation preserves the task id and transcript');
+  const child = await f.run('Dependent piece', { agent: 'beta', base: { ref: task.branch }, dependsOn: [task.id] });
+  assert.equal(f.unmergedDeps(child).length, 1);
+  f.approve(task.id);
+  await f.fix(task.id, { message: 'New turn after the child dependency was applied' });
+  assert.equal(f.unmergedDeps(child).length, 0, 'a new parent turn must not re-block an already integrated dependency version');
+  f.approve(task.id);
+  const next = configured();
+  const other = await next.run('An independent new conversation');
+  assert.notEqual(other.sessionKey, f.store.get(task.id).sessionKey);
+  assert.equal(next.agentStatus('alpha').usable, true, 'quota block must not disable independent sessions');
+  f.cfg.agents.alpha = { ...f.cfg.agents.alpha, enabled: false };
+  f.store.chooseSessionAgent(f.sessionKey, 'alpha', true);
+  assert.equal(f.agentStatus('alpha').usable, true, 'a helper disabled in the initial setup can be explicitly re-enabled within this conversation');
+  f.store.chooseSessionAgent(f.sessionKey, 'alpha', false);
+  assert.equal(f.agentStatus('alpha').usable, false);
+  console.log(JSON.stringify({ ok: true, agentCalls: calls.length, fixture: root, checks: ['follow-up before apply', 'quota no-retry', 'reviewer excludes blocked helper', 'agent handover context', 'continue after apply', 'legacy merged restoration', 'session quota isolation', 'dependency checkpoint isolation'] }, null, 2));
+} finally { adapter.run = original; }
