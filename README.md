@@ -242,6 +242,10 @@ Writing "keep deepseek off", "don't use gemini", "no codex" or "without claude" 
 
 When an agent asks for a helper (for example Codex asking Claude to review), the request appears under **Helper requests** at the top of the window for you to approve; the bar only shows while something is waiting. Tick **Auto-approve helper requests** in **Settings → Automation** to start them without asking. Auto-approve only starts agents that are enabled for that session, and at most 6 per parent task; anything beyond that waits for you with the reason shown. The setting is saved in `~/.foundry/gui.json` (`autoApproveHelpers`).
 
+### Browser for agents
+
+**Settings → Browser → Browser for agents** gives Claude, DeepSeek and Codex a real browser for their runs (Microsoft's Playwright MCP server, driving the installed Edge with a fresh in-memory profile: none of your cookies or logins). Agents can open pages (for example your dev server), click, type, read and take screenshots; the session's **◫ Browser** pane shows the screenshots, newest first. It runs hidden unless you tick **Show the browser window**. Off by default: web pages can contain text meant to steer an agent. Needs `npm install -g @playwright/mcp` once. Gemini is not included (its CLI has no per-run way to add tools).
+
 ### Auto-merge
 
 **Settings → Automation → Auto-merge tasks that pass review** merges a task into the branch it started from as soon as its reviewer approves it (and its tests pass, if the project has a test command) and every approval gate is met. A task started with **Review: none** merges as soon as its gates pass, so with auto-merge on it behaves like Claude Code: the change lands in your folder when the agent finishes. A merge that fails (for example a conflict) leaves the task for you, with the reason in its conversation; **Sync** then brings it up to date and it is merged after the next approval. Saved in `~/.foundry/gui.json` (`autoMergeReady`).

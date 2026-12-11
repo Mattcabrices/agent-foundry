@@ -8,7 +8,7 @@ import { AgentTurn, BtwTurn, latestTodos, latestTool, TodoList, Transcript, Work
 import { CommandMenu, helpText, parseInput, TASK_COMMANDS } from './commands.tsx';
 
 type ToastFn = (tone: 'ok' | 'error' | 'info', text: string) => void;
-export type Pane = 'changes' | 'details' | null;
+export type Pane = 'changes' | 'details' | 'browser' | null;
 
 // ---------- data hook ----------
 
@@ -287,6 +287,9 @@ export function TaskSession({
             ± Changes
           </button>
           {!busy && <button className="pane-toggle" onClick={() => act('archive')}>Archive</button>}
+          <button className={`pane-toggle ${pane === 'browser' ? 'on' : ''}`} onClick={() => setPane(pane === 'browser' ? null : 'browser')} title="What the agents saw in their browser">
+            ◫ Browser
+          </button>
           <button className={`pane-toggle ${pane === 'details' ? 'on' : ''}`} onClick={() => setPane(pane === 'details' ? null : 'details')} title="Details">
             ⓘ Details
           </button>
@@ -315,7 +318,11 @@ export function TaskSession({
           )}
           {task.busy && <Working label={`${task.busy.agent}${runLabel(task)} is ${task.busy.kind === 'review' ? 'reviewing' : task.busy.kind === 'test' ? 'running tests' : 'working'}`} since={task.busy.startedAt} onStop={stop} latest={latest} />}
           {task.stopRequested && <div className="closed-note">Stopped. Partial work is kept. Reply to continue.</div>}
-          {!busy && !closed && (
+          {!busy && !closed && task.gates.problems.includes('no changes to merge') && (
+            // Nothing new since the base (e.g. already applied): no checks or apply buttons to offer.
+            <div className="closed-note">Up to date: nothing new to apply to {task.baseBranch}. Keep chatting to make more changes.</div>
+          )}
+          {!busy && !closed && !task.gates.problems.includes('no changes to merge') && (
             <div className={`merge-card ${task.gates.ok ? 'ready' : ''}`}>
               <div className="merge-head">
                 <span className="merge-title">{task.gates.ok ? 'This turn is ready' : 'This turn needs a check'}</span>
@@ -563,6 +570,9 @@ export function RightPane({ repo, id, pane, setPane }: { repo: string; id: numbe
         <button className={`pane-tab ${pane === 'details' ? 'active' : ''}`} onClick={() => setPane('details')}>
           Details
         </button>
+        <button className={`pane-tab ${pane === 'browser' ? 'active' : ''}`} onClick={() => setPane('browser')}>
+          Browser
+        </button>
         <span className="spacer" />
         <button className="icon-btn" onClick={() => setPane(null)} title="Close (Esc)">
           ✕
@@ -579,11 +589,54 @@ export function RightPane({ repo, id, pane, setPane }: { repo: string; id: numbe
           ) : (
             <DiffView text={diff} />
           )
+        ) : pane === 'browser' ? (
+          <BrowserView repo={repo} id={id} />
         ) : (
           <DetailsView task={task} />
         )}
       </div>
     </aside>
+  );
+}
+
+/** What the agents saw in their browser: the latest screenshot large, earlier ones below (newest first). */
+function BrowserView({ repo, id }: { repo: string; id: number }) {
+  const [shots, setShots] = useState<Array<{ path: string; at: string; run: string }> | null>(null);
+  const [pick, setPick] = useState<string | null>(null);
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const load = () => api.call<Array<{ path: string; at: string; run: string }>>('task:screens', { repo, id }).then((s) => { if (alive) setShots(s); }, () => {});
+    void load();
+    const iv = setInterval(load, 2000);
+    return () => { alive = false; clearInterval(iv); };
+  }, [repo, id]);
+  const shown = pick ?? shots?.[0]?.path ?? null;
+  useEffect(() => {
+    if (!shown) return setSrc(null);
+    let alive = true;
+    void api.call<string | null>('attachments:read', { path: shown }).then((s) => { if (alive) setSrc(s); });
+    return () => { alive = false; };
+  }, [shown]);
+  if (!shots) return <div className="pad muted">Loading…</div>;
+  if (!shots.length)
+    return (
+      <div className="pad muted">
+        No browser screenshots yet. Turn on <strong>Settings → Browser → Browser for agents</strong>, then ask an agent to open a page (for example your dev server) and take a screenshot.
+      </div>
+    );
+  return (
+    <div className="browser-view">
+      {src && <img className="browser-shot" src={src} alt="Latest browser screenshot" />}
+      <div className="muted small">{shots.find((s) => s.path === shown)?.run} · {new Date(shots.find((s) => s.path === shown)?.at ?? '').toLocaleTimeString()}</div>
+      <div className="browser-list">
+        {shots.slice(0, 30).map((s) => (
+          <button key={s.path} className={`link-btn ${s.path === shown ? 'active' : ''}`} onClick={() => setPick(s.path)}>
+            {new Date(s.at).toLocaleTimeString()} · {s.run}
+          </button>
+        ))}
+      </div>
+    </div>
   );
 }
 

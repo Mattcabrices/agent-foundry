@@ -7,6 +7,7 @@ import { quotaExhausted } from './availability.ts';
 import { BudgetError, checkBudget, runCost } from './budget.ts';
 import { applyOverrides, envProblems, expandHome, getAgent, loadConfig, memoryPath, readMemory, TASK_KINDS, type AgentConfig, type FoundryConfig, type RawConfig } from './config.ts';
 import * as g from './git.ts';
+import type { BrowserOptions } from './agents/browser.ts';
 import { killTree, resolveCommand, runShell } from './proc.ts';
 import { fixPrompt, fixResumePrompt, parsePlannerOutput, parseVerdict, plannerPrompt, resolvePrompt, reviewPrompt, writePrompt } from './prompts.ts';
 import { Store, type Plan, type PlanStep, type ReviewMode, type RunKind, type RunRecord, type Task } from './store.ts';
@@ -1113,6 +1114,12 @@ export class Foundry {
     if (!s.usable) throw new Error(`Agent "${name}" is not usable: ${s.reason}.`);
   }
 
+  /** Browser options for a run, when the project turned on "Browser for agents" and the agent can use it. */
+  private browserFor(kind: string, base: string): BrowserOptions | undefined {
+    if (!this.cfg.browser?.enabled || (kind !== 'claude-code' && kind !== 'codex')) return undefined;
+    return { outputDir: base + '.browser', headed: Boolean(this.cfg.browser.headed) };
+  }
+
   private async agentRun(
     task: Task,
     kind: RunKind,
@@ -1163,6 +1170,7 @@ export class Foundry {
         resumeSessionId: opts.resumeSessionId,
         maxBudgetUsd,
         onPartial: (text) => setLivePartial(this.repo, task.id, text ? { agent, text } : null),
+        browser: this.browserFor(config.kind, base),
       });
     } catch (e: any) {
       res = { ok: false, exitCode: -1, summary: '', durationMs: 0, error: e.message };

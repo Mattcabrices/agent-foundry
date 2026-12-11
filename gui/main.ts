@@ -4,7 +4,7 @@
  */
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, shell } from 'electron';
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -966,6 +966,20 @@ const api: Record<string, Handler> = {
     });
     if (!removed) throw new Error('That message was already delivered.');
     return true;
+  },
+
+  /** Browser screenshots the task's agents took (Browser for agents), newest first. */
+  'task:screens': (p: { repo: string; id: number }) => {
+    const dir = foundry(p.repo).store.runDir(p.id);
+    if (!existsSync(dir)) return [];
+    const out: Array<{ path: string; at: string; run: string }> = [];
+    for (const d of readdirSync(dir).filter((x) => x.endsWith('.browser'))) {
+      const full = join(dir, d);
+      for (const f of readdirSync(full).filter((x) => /\.(png|jpe?g)$/i.test(x))) {
+        out.push({ path: join(full, f).split(String.fromCharCode(92)).join('/'), at: statSync(join(full, f)).mtime.toISOString(), run: d.replace(/\.browser$/, '').replace(/^\d+-/, '') });
+      }
+    }
+    return out.sort((a, b) => b.at.localeCompare(a.at));
   },
 
   /** Rename a session (allowed while it works; nothing else changes). */

@@ -9,6 +9,7 @@ import { agentEnv } from '../config.ts';
 import { cmdQuote, killTree, resolveCommand, trackProcess } from '../proc.ts';
 import { oneLine } from '../ui.ts';
 import type { AgentRunRequest, AgentRunResult } from './types.ts';
+import { browserMcpOverrides } from './browser.ts';
 
 /** Notifications too chatty for the run log (the final items carry the same content). */
 const NOISY = /^\{"method":"(item\/agentMessage\/delta|item\/commandExecution\/outputDelta|command\/exec\/outputDelta|process\/outputDelta|item\/fileChange\/outputDelta|item\/reasoning\/(summaryTextDelta|textDelta)|item\/plan\/delta)"/;
@@ -19,7 +20,7 @@ export async function runCodexAppServer(req: AgentRunRequest, command: string | 
   if (!cmd) throw new Error(`Cannot find "${command ?? 'codex'}" on PATH`);
   const sandbox = req.mode === 'review' ? 'read-only' : (config.sandbox ?? 'workspace-write');
   const effort = config.effort ? (config.effort === 'max' ? 'xhigh' : config.effort) : undefined;
-  const args = ['app-server', '-c', 'features.multi_agent=false'];
+  const args = ['app-server', '-c', 'features.multi_agent=false', ...browserMcpOverrides(req)];
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const k of agentEnv(config).unset) delete env[k];
   Object.assign(env, agentEnv(config).env);

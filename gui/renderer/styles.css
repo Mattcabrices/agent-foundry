@@ -1564,3 +1564,10 @@ h3 {
 .context-menu button:hover { background: var(--bg-3); }
 .queued { display: flex; gap: 10px; align-items: baseline; }
 .retry-btn { margin-left: 10px; }
+
+/* Browser pane: what the agents saw */
+.browser-view { padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.browser-shot { width: 100%; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.browser-list { display: flex; flex-direction: column; gap: 2px; max-height: 240px; overflow: auto; }
+.browser-list .link-btn { text-align: left; }
+.browser-list .link-btn.active { color: var(--accent); font-weight: 600; }

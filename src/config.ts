@@ -116,6 +116,8 @@ export interface FoundryConfig {
   memoryFiles: string[];
   budget: BudgetConfig;
   agents: Record<string, AgentConfig>;
+  /** Browser for agents (Playwright MCP): off unless enabled for the project. */
+  browser?: { enabled?: boolean; headed?: boolean };
 }
 
 export const FOUNDRY_DIR = '.foundry';

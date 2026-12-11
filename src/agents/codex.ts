@@ -4,6 +4,7 @@ import { resolveCommand, runProc } from '../proc.ts';
 import { oneLine } from '../ui.ts';
 import type { AgentAdapter, AgentRunRequest, AgentRunResult } from './types.ts';
 import { runCodexAppServer } from './codexAppServer.ts';
+import { browserMcpOverrides } from './browser.ts';
 
 /** Drives the OpenAI Codex CLI headlessly (`codex exec --json`). */
 export const codex: AgentAdapter = {
@@ -24,6 +25,7 @@ export const codex: AgentAdapter = {
     args.push('-c', 'features.multi_agent=false');
     if (config.model) args.push('-m', config.model);
     if (config.effort) args.push('-c', `model_reasoning_effort=${config.effort === 'max' ? 'xhigh' : config.effort}`);
+    args.push(...browserMcpOverrides(req));
     args.push(...(config.extraArgs ?? []));
     if (req.resumeSessionId) args.push(req.resumeSessionId);
     args.push('-'); // prompt comes on stdin

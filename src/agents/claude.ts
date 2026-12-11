@@ -1,4 +1,6 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { agentEnv } from '../config.ts';
+import { browserServer } from './browser.ts';
 import { resolveCommand, runProc } from '../proc.ts';
 import { oneLine } from '../ui.ts';
 import type { AgentAdapter, AgentRunRequest, AgentRunResult } from './types.ts';
@@ -47,11 +49,25 @@ export const claudeCode: AgentAdapter = {
     // Stream the reply token by token for the live view, as Claude Code shows it.
     if (req.onPartial) args.push('--include-partial-messages');
     args.push(...(config.extraArgs ?? []));
+    // Browser for agents: the run gets a Playwright MCP server and permission to use its tools.
+    const browserTools: string[] = [];
+    if (req.browser) {
+      const server = browserServer(req.browser);
+      if (server) {
+        mkdirSync(req.browser.outputDir, { recursive: true });
+        const mcpFile = req.logFile.replace(/\.jsonl$/, '') + '.mcp.json';
+        writeFileSync(mcpFile, JSON.stringify({ mcpServers: { browser: server } }));
+        args.push('--mcp-config', mcpFile);
+        browserTools.push('mcp__browser');
+      } else {
+        req.onEvent({ kind: 'info', text: 'Browser for agents is on, but @playwright/mcp is not installed (npm install -g @playwright/mcp).' });
+      }
+    }
     if (req.mode === 'review') {
-      args.push('--permission-mode', 'dontAsk', '--allowedTools', ...withShellTwins(REVIEW_TOOLS));
+      args.push('--permission-mode', 'dontAsk', '--allowedTools', ...withShellTwins(REVIEW_TOOLS), ...browserTools);
     } else {
       args.push('--permission-mode', config.permissionMode ?? 'acceptEdits');
-      if (config.allowedTools?.length) args.push('--allowedTools', ...withShellTwins(config.allowedTools));
+      if (config.allowedTools?.length) args.push('--allowedTools', ...withShellTwins(config.allowedTools), ...browserTools);
     }
 
     const started = Date.now();

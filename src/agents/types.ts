@@ -34,6 +34,8 @@ export interface AgentRunRequest {
   onSpawn?: (pid: number) => void;
   /** Hard spend cap for this run, where the agent CLI supports one. */
   maxBudgetUsd?: number;
+  /** Give the agent a browser for this run (Playwright MCP); screenshots go to outputDir. */
+  browser?: import('./browser.ts').BrowserOptions;
   /** The reply being written so far, as it streams ('' once the message is complete). Adapters that cannot stream ignore it. */
   onPartial?: (text: string) => void;
 }
