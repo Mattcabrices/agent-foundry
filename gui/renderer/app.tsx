@@ -74,6 +74,12 @@ function App() {
     setToasts((t) => [...t.slice(-4), { id, tone, text }]);
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), tone === 'error' ? 12000 : 6000);
   }, []);
+  // Components without a toast prop (e.g. the message box) post notices here.
+  useEffect(() => {
+    const on = (e: Event) => { const d = (e as CustomEvent).detail; if (d?.text) toast(d.tone ?? 'info', d.text); };
+    window.addEventListener('foundry:toast', on);
+    return () => window.removeEventListener('foundry:toast', on);
+  }, [toast]);
 
   const loadProjects = useCallback(async () => {
     const list = await api.call<Project[]>('projects:list');

@@ -116,7 +116,30 @@ export function Composer({
     if (autoFocus) ref.current?.focus();
   }, [autoFocus]);
   return (
-    <div className={`composer-box ${large ? 'large' : ''} ${disabled ? 'disabled' : ''}`}>
+    <div
+      className={`composer-box ${large ? 'large' : ''} ${disabled ? 'disabled' : ''}`}
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+            e.preventDefault();
+            const all = [...e.dataTransfer.files];
+            if (!all.length) {
+              // Say why nothing happened (e.g. an app that drags virtual files without a disk path).
+              const types = [...e.dataTransfer.types].join(', ') || 'nothing';
+              window.dispatchEvent(new CustomEvent('foundry:toast', { detail: { tone: 'info', text: `Nothing to attach from that drop (it carried: ${types}). Drag files from File Explorer.` } }));
+              return;
+            }
+            // Files from disk are mentioned by path (@C:/…), as dragging a file into Claude Code does; pasted image data is saved first.
+            const paths = all.map((f) => (window as any).foundry.pathForFile?.(f) as string | undefined);
+            const onDisk = all.map((f, i) => ({ f, path: paths[i] })).filter((x) => x.path);
+            const unsaved = all.filter((f, i) => !paths[i] && f.type.startsWith('image/'));
+            const slash = (p: string) => p.split(String.fromCharCode(92)).join('/');
+            const refs = onDisk.map((x) => (x.f.type.startsWith('image/') ? `[image: ${slash(x.path!)}]` : `@${slash(x.path!)}`));
+            const next = refs.length ? `${value}${value && !/\s$/.test(value) ? ' ' : ''}${refs.join(' ')} ` : value;
+            if (refs.length) onChange(next);
+            if (unsaved.length) void attachImages(unsaved, next, onChange);
+            if (!refs.length && !unsaved.length) window.dispatchEvent(new CustomEvent('foundry:toast', { detail: { tone: 'info', text: 'That file has no disk path to mention (it may come from inside an archive or another app).' } }));
+      }}
+    >
       <textarea
         ref={ref}
         className="composer-text"
@@ -126,20 +149,6 @@ export function Composer({
           if (!files.length) return;
           e.preventDefault();
           void attachImages(files, value, onChange);
-        }}
-        onDrop={(e) => {
-          const all = [...e.dataTransfer.files];
-          if (!all.length) return;
-          e.preventDefault();
-          // Files from disk are mentioned by path (@C:/…), as dragging a file into Claude Code does; pasted image data is saved first.
-          const paths = all.map((f) => (window as any).foundry.pathForFile?.(f) as string | undefined);
-          const onDisk = all.map((f, i) => ({ f, path: paths[i] })).filter((x) => x.path);
-          const unsaved = all.filter((f, i) => !paths[i] && f.type.startsWith('image/'));
-          const slash = (p: string) => p.split(String.fromCharCode(92)).join('/');
-          const refs = onDisk.map((x) => (x.f.type.startsWith('image/') ? `[image: ${slash(x.path!)}]` : `@${slash(x.path!)}`));
-          const next = refs.length ? `${value}${value && !/\s$/.test(value) ? ' ' : ''}${refs.join(' ')} ` : value;
-          if (refs.length) onChange(next);
-          if (unsaved.length) void attachImages(unsaved, next, onChange);
         }}
         placeholder={placeholder}
         rows={large ? 3 : 1}
