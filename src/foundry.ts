@@ -76,7 +76,11 @@ export class Foundry {
 
   // ---------- feed ----------
 
+  /** Tasks whose current turn already showed an edit diff (from the agent's own edit tool). */
+  private diffShown = new Set<number>();
+
   private emit(taskId: number, src: string, kind: FeedEvent['kind'], text: string): void {
+    if (kind === 'diff') this.diffShown.add(taskId);
     const e: FeedEvent = { ts: new Date().toISOString(), src, kind, text };
     try {
       appendFileSync(this.store.eventsFile(taskId), JSON.stringify(e) + '\n');
@@ -469,6 +473,22 @@ export class Foundry {
     });
   }
 
+  /** One "Changed <file>" line with its diff per file in the turn's commit (capped), like an edit tool would show. */
+  private showTurnDiff(id: number, agent: string, worktree: string): void {
+    const patch = g.tryGit(worktree, ['diff', '--no-color', '--unified=2', 'HEAD~1', 'HEAD']);
+    if (!patch) return;
+    const NL = String.fromCharCode(10);
+    let files = 0;
+    for (const part of patch.split(/^diff --git /m).slice(1)) {
+      if (++files > 20) break;
+      const lines = part.split(NL);
+      const name = /^a\/(.+?) b\//.exec(lines[0])?.[1] ?? lines[0];
+      const body = lines.filter((l) => /^[+\- @]/.test(l) && !/^(\+\+\+|---) /.test(l)).map((l) => l.replace(/\r$/, ''));
+      this.emit(id, agent, 'tool', `Changed ${name}`);
+      if (body.length) this.emit(id, agent, 'diff', body.slice(0, 300).join(NL));
+    }
+  }
+
   private finishWrite(id: number, agent: string, res: AgentRunResult, message: string): Task {
     const task = this.store.get(id);
     let committed = false;
@@ -477,6 +497,9 @@ export class Foundry {
     } catch (e: any) {
       this.step(id, `Commit failed: ${e.message}`);
     }
+    // Edits made through a shell (not the agent's edit tool) report no diff; show the turn's commit instead.
+    if (committed && !this.diffShown.has(id)) this.showTurnDiff(id, agent, task.worktree);
+    this.diffShown.delete(id);
     const changed = g.commitsSince(task.worktree, task.baseSha) > 0;
     const updated = this.store.update(id, (t) => {
       t.status = res.ok || changed ? 'ready' : 'failed';

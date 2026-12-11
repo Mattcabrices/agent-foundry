@@ -273,7 +273,7 @@ More Claude Code habits that work here:
 - **Right-click a session** in the sidebar for Rename, Archive, Open folder and Copy branch name. Codex reasoning summaries, when it reports them, show as **✻ Thinking** too.
 - **Esc Esc** while the agent is idle offers to undo the last change, like Claude Code's rewind (same as `/undo`).
 - **Replies stream in as they are written** for Claude, DeepSeek, Gemini and the lead, like Claude Code. Codex streams too if you turn on **Settings → Agents → codex: streaming (experimental)** (`"streaming": true` on the agent): Foundry then drives Codex through its experimental `codex app-server` protocol, which also reports the real context size and file diffs. Off, the stable `codex exec` driver shows each reply when it is done.
-- **Edits show inline** as red/green diffs under the step that made them (Claude), and the agent's **to-do list** (Claude's TodoWrite, Codex's plan) is pinned above the box while it works.
+- **Edits show inline** as red/green diffs under the step that made them (Claude, and Codex with streaming on); edits made through a shell command get a **Changed <file>** line with the turn's diff, so every change is visible. And the agent's **to-do list** (Claude's TodoWrite, Codex's plan) is pinned above the box while it works.
 - A reply that changes nothing (a question, a plan) does not trigger new tests or a review.
 - **Shift+Tab** on the home screen cycles build → build only → plan mode.
 - **Copy** buttons appear on code blocks and messages on hover; **double-click a session title** to rename it.
