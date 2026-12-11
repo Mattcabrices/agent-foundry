@@ -27,6 +27,8 @@ export interface RunRecord {
   rateLimits?: unknown;
   costUsd?: number;
   inputTokens?: number;
+  /** Context size on the run's last model call (Claude-driven agents). */
+  contextTokens?: number;
   cachedInputTokens?: number;
   outputTokens?: number;
   /** The agent (or test) process itself, so a stop can kill exactly it from any Foundry process. */

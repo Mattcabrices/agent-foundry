@@ -58,11 +58,19 @@ export const codex: AgentAdapter = {
             sessionId = ev.thread_id;
             req.onEvent({ kind: 'info', text: `thread ${ev.thread_id}` });
             break;
+          case 'item.started':
+          case 'item.updated':
+            // The plan is updated as Codex works through it; show each version, not just the final one.
+            if (ev.item?.type === 'todo_list' && Array.isArray(ev.item.items)) req.onEvent({ kind: 'todos', text: codexTodos(ev.item.items) });
+            break;
           case 'item.completed': {
             const item = ev.item ?? {};
             if (item.type === 'agent_message' && item.text) {
               lastText = item.text;
               req.onEvent({ kind: 'text', text: item.text });
+            } else if (item.type === 'reasoning' && typeof item.text === 'string' && item.text.trim()) {
+              // Reasoning summaries, when the model reports them, show as a collapsed Thinking line.
+              req.onEvent({ kind: 'thinking', text: item.text });
             } else if (item.type === 'command_execution') {
               const status = item.exit_code === undefined || item.exit_code === null ? '' : ` → ${item.exit_code}`;
               req.onEvent({ kind: 'tool', text: `$ ${oneLine(item.command ?? '', 120)}${status}` });
@@ -72,6 +80,8 @@ export const codex: AgentAdapter = {
             } else if (item.type === 'file_change') {
               const files = (item.changes ?? []).map((ch: any) => `${ch.kind ?? ''} ${ch.path ?? ''}`.trim());
               req.onEvent({ kind: 'tool', text: `edit ${oneLine(files.join(', '), 140)}` });
+            } else if (item.type === 'todo_list' && Array.isArray(item.items)) {
+              req.onEvent({ kind: 'todos', text: codexTodos(item.items) });
             } else if (item.type === 'mcp_tool_call') {
               req.onEvent({ kind: 'tool', text: `mcp ${item.server ?? ''}.${item.tool ?? ''}` });
             } else if (item.type === 'web_search') {
@@ -119,3 +129,11 @@ export const codex: AgentAdapter = {
     };
   },
 };
+
+/** Codex's plan items as the shared to-do JSON; the first unfinished item is the one in progress. */
+function codexTodos(items: any[]): string {
+  const todos = items.map((t: any) => ({ text: String(t.text ?? ''), status: t.completed ? 'completed' : 'pending' }));
+  const next = todos.find((t) => t.status === 'pending');
+  if (next) next.status = 'in_progress';
+  return JSON.stringify(todos);
+}

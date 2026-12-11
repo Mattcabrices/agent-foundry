@@ -2,7 +2,7 @@
  * Agent Foundry desktop app: Electron main process. A thin layer over the same core the CLI uses
  * (src/foundry.ts): it exposes one IPC API to the window and runs lead-chat sessions.
  */
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, shell } from 'electron';
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -13,7 +13,7 @@ import { agentEnv, applyOverrides, isInitialized, TASK_KINDS, writeInitFiles, ty
 import { discoverDelegations } from '../src/delegation.ts';
 import { pricingOf, DEEPSEEK_PRICING_SOURCE } from '../src/pricing.ts';
 import { billingOf } from '../src/billing.ts';
-import { agentsToAvoid, Foundry, type FeedEvent } from '../src/foundry.ts';
+import { agentsToAvoid, Foundry, livePartial, type FeedEvent } from '../src/foundry.ts';
 import * as g from '../src/git.ts';
 import { adapterFor } from '../src/agents/index.ts';
 import { buildLeadLaunch, leadMcpArgs, leadPrompt, type McpCommand } from '../src/lead.ts';
@@ -39,6 +39,7 @@ let win: BrowserWindow | null = null;
 const foundries = new Map<string, Foundry>();
 const ops = new Map<string, string>(); // `${repo}#${taskId|label}` → description
 const leads = new Map<string, LeadSession | AdapterLeadSession>();
+const fileCache = new Map<string, { at: number; files: string[] }>();
 
 interface GuiConfig {
   projects: string[];
@@ -90,11 +91,13 @@ function autoMergeReady(repo: string): void {
   if (!readGuiConfig().autoMergeReady) return;
   const f = foundry(repo);
   for (const t of f.store.list().filter((x) => x.status === 'ready').sort((a, b) => a.id - b.id)) {
+    if (t.workflowPid || ops.has(`${repo}#${t.id}`)) continue;
+    const tf = readFoundry(repo, t);
+    // A reviewer's approval, or review turned off for this task ("Review: none", the Claude Code-like fast path).
+    const reviewed = t.review?.verdict === 'approve' || tf.reviewModeOf(t) === 'none';
+    if (!reviewed || tf.busyRun(t) || (tf.cfg.testCommand && !t.tests?.passed) || !cachedGates(tf, t).ok) continue;
     const key = `${repo}#${t.id}@${existsSync(t.worktree) ? g.headSha(t.worktree) : ''}`;
-    if (autoMergeTried.has(key) || t.workflowPid || ops.has(`${repo}#${t.id}`)) continue;
-    const tf = taskFoundry(repo, t.id);
-    if (tf.busyRun(t) || t.review?.verdict !== 'approve' || !tf.gates(t).ok) continue;
-    if (tf.cfg.testCommand && !t.tests?.passed) continue;
+    if (autoMergeTried.has(key)) continue;
     autoMergeTried.add(key);
     const here = g.currentBranch(repo);
     if (here !== t.baseBranch) {
@@ -102,7 +105,7 @@ function autoMergeReady(repo: string): void {
       continue;
     }
     try {
-      tf.approve(t.id);
+      taskFoundry(repo, t.id).approve(t.id);
       notify(repo, 'ok', `Auto-merged #${t.id} into ${here}: ${t.title}`);
     } catch (e: any) {
       const why = String(e.message).split(/\r?\n/)[0];
@@ -158,6 +161,36 @@ function taskFoundry(repo: string, id: number): Foundry {
   return f;
 }
 
+/**
+ * taskFoundry for read-only summaries. Building a Foundry loads and validates config (~75 ms), and the sidebar
+ * summarizes every task every 1.5 s, which kept the main process busy and made typing and IPC lag. Reuse it briefly.
+ */
+const readCache = new Map<string, { at: number; f: Foundry }>();
+function cachedFoundry(repo: string, overrides: RawConfig | undefined, sessionKey: string | undefined): Foundry {
+  const key = `${repo}|${sessionKey ?? ''}|${JSON.stringify(overrides ?? null)}`;
+  const hit = readCache.get(key);
+  if (hit && Date.now() - hit.at < 5000) return hit.f;
+  const f = foundryWith(repo, overrides);
+  f.sessionKey = sessionKey;
+  readCache.set(key, { at: Date.now(), f });
+  return f;
+}
+function readFoundry(repo: string, t: Task): Foundry {
+  return cachedFoundry(repo, t.sessionOverrides, t.sessionKey ?? `task-${t.id}`);
+}
+
+/** Approval gates run git in the worktree; recompute when the task changes, or every 10 s for outside commits. */
+const gateCache = new Map<string, { at: number; stamp: string; v: ReturnType<Foundry['gates']> }>();
+function cachedGates(f: Foundry, t: Task): ReturnType<Foundry['gates']> {
+  const key = `${f.repo}#${t.id}`;
+  const stamp = `${t.updatedAt}|${t.status}|${t.notes?.length ?? 0}|${Boolean(t.stopRequested)}`;
+  const hit = gateCache.get(key);
+  if (hit && hit.stamp === stamp && Date.now() - hit.at < 10000) return hit.v;
+  const v = f.gates(t);
+  gateCache.set(key, { at: Date.now(), stamp, v });
+  return v;
+}
+
 /** taskFoundry plus extra overrides for one action (e.g. the model chosen for a single reply). */
 function taskFoundryWith(repo: string, id: number, extra: RawConfig): Foundry {
   const task = foundry(repo).store.get(id);
@@ -184,13 +217,28 @@ function flattenOverrides(o: RawConfig): Array<[string[], unknown]> {
 }
 
 /** Run a long operation in the background; the window hears about the result through a notification. */
+/** A system notification when work finishes while you are in another window, as Claude Code does. */
+function desktopNotify(title: string, body: string): void {
+  if (!win || win.isFocused() || !Notification.isSupported() || process.env.FOUNDRY_GUI_SNAPSHOT) return;
+  const n = new Notification({ title: `Agent Foundry · ${title}`, body: body.slice(0, 200) });
+  n.on('click', () => { win?.show(); win?.focus(); });
+  n.show();
+}
+
 function background(repo: string, key: string, label: string, work: () => Promise<unknown>, done?: (r: any) => string): void {
   const opKey = `${repo}#${key}`;
   ops.set(opKey, label);
   send('foundry:ops', [...ops.entries()]);
   work()
-    .then((r) => notify(repo, 'ok', done ? done(r) : `${label}: done`))
-    .catch((e: Error) => notify(repo, 'error', `${label}: ${e.message}`))
+    .then((r) => {
+      const text = done ? done(r) : `${label}: done`;
+      notify(repo, 'ok', text);
+      desktopNotify(label, text);
+    })
+    .catch((e: Error) => {
+      notify(repo, 'error', `${label}: ${e.message}`);
+      desktopNotify(label, e.message);
+    })
     .finally(async () => {
       try {
         if (/^\d+$/.test(key)) await taskFoundry(repo, Number(key)).deliverNotes(Number(key));
@@ -221,11 +269,13 @@ function summarize(f: Foundry, t: Task) {
     stopRequested: Boolean(t.stopRequested),
     operation: ops.get(`${f.repo}#${t.id}`) ?? (t.workflowPid ? 'Checking task' : null),
     busy: busy ? { kind: busy.kind, agent: busy.agent, startedAt: busy.startedAt } : null,
+    /** The reply being streamed right now (Claude agents), for the live view. */
+    partial: busy ? livePartial(f.repo, t.id) : null,
     tests: t.tests ?? null,
     review: t.review ?? null,
     reviewText: f.describeReview(t),
     reviewMode: f.reviewModeOf(t),
-    gates: f.gates(t),
+    gates: cachedGates(f, t),
     planId: t.planId ?? null,
     planStep: t.planStep ?? null,
     dependsOn: t.dependsOn ?? [],
@@ -327,7 +377,7 @@ class LeadSession {
   private startProcess(resume?: string): void {
     const launch = this.launch;
     this.buf = '';
-    const args = [...launch.args, ...(resume ? ['--resume', resume] : []), '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'];
+    const args = [...launch.args, ...(resume ? ['--resume', resume] : []), '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
     this.proc = spawn(launch.bin.path, args, { cwd: launch.cwd, env: launch.env, windowsHide: true });
     const proc = this.proc;
     proc.stdin.on('error', (e) => { if (this.proc === proc) this.push({ role: 'system', text: `Lead input error: ${e.message}` }); });
@@ -369,6 +419,9 @@ class LeadSession {
     send('foundry:lead', { repo: this.repo, item, busy: this.busy });
   }
 
+  private partial = '';
+  private partialAt = 0;
+
   private onLine(line: string): void {
     let ev: any;
     try {
@@ -377,6 +430,23 @@ class LeadSession {
       return;
     }
     if (ev.session_id) this.sessionId = ev.session_id;
+    if (ev.type === 'stream_event') {
+      // The lead's reply as it is written, shown live in the chat (not stored).
+      const e = ev.event ?? {};
+      if (e.type === 'message_start') this.partial = '';
+      else if (e.type === 'content_block_delta' && e.delta?.type === 'text_delta' && typeof e.delta.text === 'string') {
+        this.partial += e.delta.text;
+        if (Date.now() - this.partialAt > 120) {
+          this.partialAt = Date.now();
+          send('foundry:lead-partial', { repo: this.repo, text: this.partial });
+        }
+      }
+      return;
+    }
+    if (ev.type === 'assistant' && this.partial) {
+      this.partial = '';
+      send('foundry:lead-partial', { repo: this.repo, text: '' });
+    }
     if (ev.type === 'assistant') {
       for (const part of ev.message?.content ?? []) {
         if (part.type === 'text' && part.text?.trim()) this.push({ role: 'assistant', text: part.text });
@@ -387,7 +457,14 @@ class LeadSession {
           }
           const name = String(part.name).replace(/^mcp__foundry__/, 'foundry · ');
           const input = part.input ?? {};
-          const detail = input.prompt ? `${input.agent ? `${input.agent}: ` : ''}${String(input.title ?? input.prompt).slice(0, 140)}` : JSON.stringify(input).slice(0, 160);
+          // Like a task transcript: the main argument (file name, command, pattern), not the raw JSON input.
+          const main = input.command ?? input.file_path ?? input.path ?? input.pattern ?? input.url ?? input.query;
+          const shown = typeof main === 'string' ? (input.command || input.pattern || input.url || input.query ? main : main.split(/[\\/]/).pop()) : null;
+          const detail = input.prompt
+            ? `${input.agent ? `${input.agent}: ` : ''}${String(input.title ?? input.prompt).slice(0, 140)}`
+            : shown
+              ? shown.replace(/\s+/g, ' ').slice(0, 140)
+              : Object.entries(input).map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`).join(' ').slice(0, 140);
           this.push({ role: 'tool', name, detail });
         }
       }
@@ -415,6 +492,7 @@ class LeadSession {
       this.busy = false;
       const cost = typeof ev.total_cost_usd === 'number' ? ` · $${ev.total_cost_usd.toFixed(3)}` : '';
       this.push({ role: 'system', text: `Turn finished${cost}.` });
+      if (!this.interrupted) desktopNotify('Lead', 'The lead finished its turn.');
       if (!this.interrupted) {
         const next = this.pending.shift();
         if (next) this.sendMessage(next);
@@ -539,6 +617,8 @@ class AdapterLeadSession {
             const id = /^(?:thread|session) ([a-zA-Z0-9-]+)/.exec(e.text)?.[1];
             if (id) this.sessionId = id;
           }
+          // Step output, diffs and to-do lists belong to task transcripts, not the lead's chat.
+          if (e.kind === 'toolout' || e.kind === 'diff' || e.kind === 'todos' || e.kind === 'thinking') return;
           this.push(e.kind === 'text' ? { role: 'assistant', text: e.text }
             : e.kind === 'tool' ? { role: 'tool', name: this.agent, detail: e.text }
             : { role: 'system', text: e.text });
@@ -558,6 +638,7 @@ class AdapterLeadSession {
     finally {
       this.pid = undefined; this.busy = false;
       this.push({ role: 'system', text: !this.running ? 'Lead session ended.' : this.interrupted ? 'Lead interrupted. Queued messages are held until you reply.' : 'Turn finished.' });
+      if (this.running && !this.interrupted) desktopNotify('Lead', 'The lead finished its turn.');
       if (this.running && !this.interrupted) { const next = this.pending.shift(); if (next) this.sendMessage(next); }
     }
   }
@@ -662,17 +743,65 @@ const api: Record<string, Handler> = {
       .list()
       .filter((t) => p.all || (t.status !== 'merged' && t.status !== 'rejected'))
       .sort((a, b) => b.id - a.id)
-      .map((t) => summarize(taskFoundry(p.repo, t.id), t));
+      .map((t) => summarize(readFoundry(p.repo, t), t));
   },
 
   'task:get': (p: { repo: string; id: number }) => {
     const f = foundry(p.repo);
-    return summarize(taskFoundry(p.repo, p.id), f.store.get(p.id));
+    const t = f.store.get(p.id);
+    return summarize(readFoundry(p.repo, t), t);
   },
 
   'task:events': (p: { repo: string; id: number; from: number }) => readEvents(foundry(p.repo), p.id, p.from ?? 0),
 
   'task:diff': (p: { repo: string; id: number }) => foundry(p.repo).diff(p.id),
+
+  /** A pasted image, saved where every agent can read it; the message then refers to it by path. */
+  'attachments:save': (p: { data: string; ext?: string }) => {
+    const ext = /^(png|jpe?g|gif|webp)$/i.test(p.ext ?? '') ? p.ext!.toLowerCase() : 'png';
+    const dir = join(homedir(), '.foundry', 'attachments');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, `${new Date().toISOString().slice(0, 10)}-${randomUUID().slice(0, 8)}.${ext}`);
+    writeFileSync(file, Buffer.from(p.data, 'base64'));
+    return file.replace(/\\/g, '/');
+  },
+
+  /** An attached image as a data URL for the thumbnail in your message (images only, up to 8 MB). */
+  'attachments:read': (p: { path: string }) => {
+    const m = /\.(png|jpe?g|gif|webp)$/i.exec(p.path ?? '');
+    if (!m || !existsSync(p.path)) return null;
+    const buf = readFileSync(p.path);
+    if (buf.length > 8 * 1024 * 1024) return null;
+    const type = m[1].toLowerCase() === 'jpg' ? 'jpeg' : m[1].toLowerCase();
+    return `data:image/${type};base64,${buf.toString('base64')}`;
+  },
+
+  /** Files for `@file` mentions: tracked and untracked-but-not-ignored, ranked by name match. */
+  'files:search': (p: { repo: string; q: string }) => {
+    const now = Date.now();
+    let hit = fileCache.get(p.repo);
+    if (!hit || now - hit.at > 15000) {
+      const r = spawnSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd: p.repo, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+      hit = { at: now, files: r.status === 0 ? r.stdout.split(/\r?\n/).filter(Boolean) : [] };
+      fileCache.set(p.repo, hit);
+    }
+    const q = (p.q ?? '').toLowerCase();
+    const score = (f: string) => {
+      const l = f.toLowerCase();
+      const base = l.slice(l.lastIndexOf('/') + 1);
+      if (!q) return 3;
+      if (base.startsWith(q)) return 0;
+      if (base.includes(q)) return 1;
+      if (l.includes(q)) return 2;
+      return -1;
+    };
+    return hit.files
+      .map((f) => [f, score(f)] as const)
+      .filter(([, s]) => s >= 0)
+      .sort((a, b) => a[1] - b[1] || a[0].length - b[0].length)
+      .slice(0, 12)
+      .map(([f]) => f);
+  },
 
   'task:start': (p: { repo: string; prompt: string; agent?: string; auto: boolean; reviewMode?: 'cross' | 'self' | 'none'; reviewer?: string; overrides?: RawConfig }) => {
     const f = foundryWith(p.repo, p.overrides);
@@ -778,6 +907,64 @@ const api: Record<string, Handler> = {
     return true;
   },
 
+  /**
+   * Undo the last change in a session (Claude Code's rewind): drop the newest commit on the task's own branch.
+   * Only before it is applied, only while idle, and never past where the task started; the commit stays in the reflog.
+   */
+  'task:undo': (p: { repo: string; id: number }) => {
+    const f = taskFoundry(p.repo, p.id);
+    const t = f.store.get(p.id);
+    if (f.busyRun(t) || t.workflowPid || ops.has(`${p.repo}#${p.id}`)) throw new Error('Stop the task before undoing.');
+    if (t.status === 'merged' || t.status === 'rejected') throw new Error('This change was already applied (or rejected); undo works before applying.');
+    if (!existsSync(t.worktree)) throw new Error('The task worktree is gone.');
+    if (g.isDirty(t.worktree)) throw new Error('The worktree has uncommitted changes; nothing was undone.');
+    if (g.commitsSince(t.worktree, t.baseSha) === 0) throw new Error('Nothing to undo: no changes since the task started.');
+    // The newest commit must not already be applied to the branch the task merges into.
+    const head = g.headSha(t.worktree);
+    if (g.tryGit(p.repo, ['merge-base', '--is-ancestor', head, `refs/heads/${t.baseBranch}`]) !== null) {
+      throw new Error(`The last change is already in ${t.baseBranch}; undo works on changes that have not been applied.`);
+    }
+    const subject = g.git(t.worktree, ['log', '-1', '--format=%h %s']).trim();
+    g.git(t.worktree, ['reset', '--hard', 'HEAD~1']);
+    f.store.update(p.id, (x) => {
+      x.review = undefined;
+      x.tests = undefined;
+    });
+    f.step(p.id, `Undid the last change (${subject}). Tests and review will run again on the next turn.`);
+    gateCache.delete(`${p.repo}#${p.id}`);
+    return subject;
+  },
+
+  /** Ctrl+F in the window: Chromium find-in-page; results come back on foundry:find. */
+  'find:start': (p: { text: string; forward?: boolean; findNext?: boolean }) => {
+    if (!win || !p.text) return false;
+    win.webContents.findInPage(p.text, { forward: p.forward !== false, findNext: Boolean(p.findNext) });
+    return true;
+  },
+  'find:stop': () => {
+    win?.webContents.stopFindInPage('clearSelection');
+    return true;
+  },
+
+  /** Take back a queued message before it is delivered (it is matched by text, in case the queue moved). */
+  'task:unqueue': (p: { repo: string; id: number; index: number; text: string }) => {
+    let removed = false;
+    foundry(p.repo).store.update(p.id, (t) => {
+      const i = t.notes?.[p.index]?.text === p.text ? p.index : (t.notes ?? []).findIndex((n) => n.text === p.text);
+      if (i >= 0 && t.notes) { t.notes.splice(i, 1); removed = true; }
+    });
+    if (!removed) throw new Error('That message was already delivered.');
+    return true;
+  },
+
+  /** Rename a session (allowed while it works; nothing else changes). */
+  'task:rename': (p: { repo: string; id: number; title: string }) => {
+    const title = (p.title ?? '').trim().slice(0, 200);
+    if (!title) throw new Error('A title cannot be empty.');
+    foundry(p.repo).store.update(p.id, (t) => { t.title = title; });
+    return true;
+  },
+
   'task:action': (p: { repo: string; id: number; action: string; message?: string; agent?: string; force?: boolean }) => {
     const f = taskFoundry(p.repo, p.id);
     const id = p.id;
@@ -807,7 +994,11 @@ const api: Record<string, Handler> = {
             const who = p.agent || f.store.get(id).agent;
             const extra = modelExtra(who, (p as any).model, (p as any).effort);
             const ff = extra ? taskFoundryWith(p.repo, id, extra) : f;
+            const wt = f.store.get(id).worktree;
+            const before = existsSync(wt) ? g.headSha(wt) : null;
             const t = await ff.fix(id, { agent: p.agent, message: p.message });
+            // A reply that changed nothing (a question, a plan) needs no new tests or review, as in Claude Code.
+            if (t.status !== 'failed' && before && existsSync(wt) && g.headSha(wt) === before) return t;
             return t.status === 'failed' ? t : ff.loop(id, { rounds: 0 });
           },
           (t: Task) => `#${id} ${t.status}: ${f.describeReview(t)}`,
@@ -855,8 +1046,8 @@ const api: Record<string, Handler> = {
 
   'agents:list': (p: { repo: string; id?: number; lead?: boolean }) => {
     const saved = p.lead ? readLeadArchive(p.repo) : null;
-    const f = p.id ? taskFoundry(p.repo, p.id) : foundryWith(p.repo, saved?.overrides);
-    if (saved) f.sessionKey = saved.sessionKey;
+    // Polled every 2 s by open sessions: use the cached read-only Foundry rather than rebuilding config each time.
+    const f = p.id ? readFoundry(p.repo, foundry(p.repo).store.get(p.id)) : cachedFoundry(p.repo, saved?.overrides, saved?.sessionKey);
     return f.agentNames().map((n) => {
       const a = f.cfg.agents[n];
       const st = f.agentStatus(n);
@@ -1176,6 +1367,11 @@ function createWindow(): void {
   win.webContents.on('before-input-event', (_e, input) => {
     if (input.type === 'keyDown' && (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i'))) win?.webContents.toggleDevTools();
   });
+  // A file dropped outside the message box must not replace the app with that file.
+  win.webContents.on('will-navigate', (e, url) => {
+    if (!url.startsWith('http://localhost') && url !== win?.webContents.getURL()) e.preventDefault();
+  });
+  win.webContents.on('found-in-page', (_e, r) => send('foundry:find', { active: r.activeMatchOrdinal, matches: r.matches }));
   win.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url);
     return { action: 'deny' };
@@ -1205,6 +1401,8 @@ function createWindow(): void {
 
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
+  // Windows shows notifications only for apps with an AppUserModelID.
+  if (process.platform === 'win32') app.setAppUserModelId('dev.foundry.agent');
   const preset = process.env.FOUNDRY_GUI_PROJECT;
   if (preset) {
     const c = readGuiConfig();

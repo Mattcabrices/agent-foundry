@@ -1,10 +1,10 @@
 /** A task shown as a Claude Code-style session: conversation, merge card, follow-up composer, side pane. */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { agentColor, api, duration, type AgentInfo, type FeedEvent, type TaskInfo } from './api.ts';
 import { AgentChip, ChipSelect, Composer, StatusDot } from './common.tsx';
 import { SessionHelpers } from './session-helpers.tsx';
 import { Markdown } from './markdown.tsx';
-import { BtwTurn, latestTool, Transcript, Working } from './transcript.tsx';
+import { AgentTurn, BtwTurn, latestTodos, latestTool, TodoList, Transcript, Working } from './transcript.tsx';
 import { CommandMenu, helpText, parseInput, TASK_COMMANDS } from './commands.tsx';
 
 type ToastFn = (tone: 'ok' | 'error' | 'info', text: string) => void;
@@ -43,7 +43,8 @@ export function useTask(repo: string, id: number, onGone: () => void) {
       }
     };
     void poll();
-    const iv = setInterval(poll, 800);
+    // Polls are cheap (cached summaries), so poll fast enough for streamed replies to read smoothly.
+    const iv = setInterval(poll, 500);
     return () => {
       alive = false;
       clearInterval(iv);
@@ -76,6 +77,18 @@ export function TaskSession({
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
   const [aside, setAside] = useState<string | null>(null);
+  const [planMode, setPlanMode] = useState(false);
+  // A stable retry handler, so the memoised transcript is not re-rendered on every keystroke.
+  const retryRef = useRef<() => void>(() => {});
+  const stableRetry = useCallback(() => retryRef.current(), []);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  useEffect(() => {
+    const onRename = (e: Event) => { if ((e as CustomEvent).detail === id && task) setRenaming(task.title); };
+    window.addEventListener('foundry:rename', onRename);
+    return () => window.removeEventListener('foundry:rename', onRename);
+  }, [id, task?.title]);
+  const [autoMerge, setAutoMerge] = useState(false);
+  useEffect(() => { void api.call<boolean>('tasks:autoMerge', {}).then(setAutoMerge, () => {}); }, [id]);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
 
@@ -104,7 +117,28 @@ export function TaskSession({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [repo, id, task?.busy, task?.operation, task?.status]);
 
+  // Esc twice while idle: undo the last change (Claude Code's Esc Esc rewind).
+  const idle = Boolean(task && !task.busy && !task.operation && task.status !== 'running' && task.status !== 'merged' && task.status !== 'rejected');
+  useEffect(() => {
+    if (!idle) return;
+    let lastEsc = 0;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || document.querySelector('.find-bar, .shortcut-overlay, .image-overlay, .title-input')) return;
+      const now = Date.now();
+      if (now - lastEsc > 600) {
+        lastEsc = now;
+        return;
+      }
+      lastEsc = 0;
+      if (!confirm('Undo the last change in this session? It is removed from the task branch (recoverable with git reflog).')) return;
+      api.call<string>('task:undo', { repo, id }).then((what) => toast('info', `Undid ${what}`), (err) => toast('error', err.message));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [repo, id, idle]);
+
   const latest = useMemo(() => latestTool(events), [events]);
+  const todos = useMemo(() => latestTodos(events), [events]);
   if (!task) return <div className="pad muted">Loading…</div>;
 
   const closed = task.status === 'merged' || task.status === 'rejected';
@@ -140,20 +174,58 @@ export function TaskSession({
         else if (name === 'model') setModel(arg);
         else if (name === 'effort') setEffort(arg);
         else if (name === 'help') setAside(helpText(TASK_COMMANDS));
+        else if (name === 'clear' || name === 'new') {
+          // Same as Ctrl+N: a fresh conversation, as /clear gives in Claude Code.
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', ctrlKey: true }));
+        }
+        else if (name === 'diff') setPane('changes');
+        else if (name === 'undo') {
+          if (!confirm('Undo the last change in this session? It is removed from the task branch (recoverable with git reflog).')) return;
+          const what = await api.call<string>('task:undo', { repo, id });
+          toast('info', `Undid ${what}`);
+        }
+        else if (name === 'plan') {
+          if (!arg) {
+            setPlanMode((m) => !m);
+            setMsg('');
+            return;
+          }
+          await api.call('task:note', { repo, id, text: planRequest(arg), agent: agent ?? (fixAgent || undefined), model: model || undefined, effort: effort || undefined });
+          toast('info', 'Plan requested. Reply to approve or adjust it.');
+        }
+        else if (name === 'cost') {
+          const by: Record<string, number> = {};
+          for (const r of task.runs) if (r.costUsd) by[r.agent] = (by[r.agent] ?? 0) + r.costUsd;
+          const lines = Object.entries(by).map(([a, c]) => `- ${a}: $${c.toFixed(3)}`);
+          setAside(`**Session cost: $${cost.toFixed(3)}** (reported by the agents; subscriptions show $0)\n\n${lines.join('\n') || 'No costs reported yet.'}`);
+        }
         else return toast('error', `Unknown command /${name}. Type /help.`);
         setMsg('');
         return;
       }
       if (!input.text) return;
       const agent = input.agent ?? (fixAgent || undefined);
-      const r = await api.call('task:note', { repo, id, text: input.text, agent, model: model || undefined, effort: effort || undefined });
+      const text = planMode ? planRequest(input.text) : input.text;
+      const r = await api.call('task:note', { repo, id, text, agent, model: model || undefined, effort: effort || undefined });
       setMsg('');
+      if (planMode) {
+        // Like approving a plan in Claude Code: your next message is the go-ahead, so plan mode turns off.
+        setPlanMode(false);
+        toast('info', 'Plan requested. Reply to approve or adjust it.');
+      }
       if (r?.queued) toast('info', `Queued for ${agent ?? 'the writer'} after this step.`);
     } catch (e: any) { toast('error', e.message); }
   };
+  // Retry after a failed turn: send your last message again (as Claude Code's retry does).
+  const retry = () => {
+    const last = [...events].reverse().find((e) => e.kind === 'user')?.text ?? task.prompt;
+    void api.call('task:note', { repo, id, text: last, agent: fixAgent || undefined }).catch((e) => toast('error', e.message));
+  };
+  retryRef.current = retry;
   const target = agents.find((a) => a.name === (fixAgent || task.agent));
   const open = (where: 'folder' | 'editor' | 'terminal') => api.call('open:path', { path: task.worktree, where }).catch((e) => toast('error', e.message));
   const cost = task.runs.reduce((s, r) => s + (r.costUsd ?? 0), 0);
+  const ctx = contextOf(task.runs, agents);
   const otherProblems = task.gates.problems.filter((p) => p !== task.reviewText && !/^tests |^not reviewed|^review verdict/.test(p));
 
   return (
@@ -161,7 +233,27 @@ export function TaskSession({
       <header className="session-header">
         <div className="session-title">
           <StatusDot task={task} />
-          <h2 title={task.title}>{task.title}</h2>
+          {renaming !== null ? (
+            <input
+              className="title-input"
+              autoFocus
+              value={renaming}
+              onChange={(e) => setRenaming(e.target.value)}
+              onBlur={() => setRenaming(null)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setRenaming(null);
+                if (e.key === 'Enter') {
+                  const v = renaming.trim();
+                  setRenaming(null);
+                  if (v && v !== task.title) void api.call('task:rename', { repo, id, title: v }).catch((err) => toast('error', err.message));
+                }
+              }}
+            />
+          ) : (
+            <h2 title="Double-click to rename" onDoubleClick={() => setRenaming(task.title)}>
+              {task.title}
+            </h2>
+          )}
           <span className="muted">#{task.id}{task.parentTaskId ? ` · child of #${task.parentTaskId}` : ''}</span>
         </div>
         <div className="session-meta">
@@ -170,6 +262,11 @@ export function TaskSession({
             ⎇ {task.branch}
           </span>
           {cost > 0 && <span className="muted">${cost.toFixed(2)}</span>}
+          {ctx && (
+            <span className="muted ctx-chip" title={`Context of ${ctx.agent}'s latest turn: ${ctx.tokens.toLocaleString()} tokens${ctx.window ? ` of about ${(ctx.window / 1000).toFixed(0)}k` : ''}`}>
+              {(ctx.tokens / 1000).toFixed(ctx.tokens < 10000 ? 1 : 0)}k ctx{ctx.window ? ` · ${Math.round((100 * ctx.tokens) / ctx.window)}%` : ''}
+            </span>
+          )}
           <span className="spacer" />
           {busy && <button className="btn danger" onClick={stop}>■ Stop</button>}
           {task.status !== 'rejected' && (
@@ -205,10 +302,15 @@ export function TaskSession({
         }}
       >
         <div className="conversation-inner">
-          <Transcript events={events} prompt={task.prompt} />
+          <Transcript events={events} prompt={task.prompt} onRetry={busy ? undefined : stableRetry} />
           {aside && (
             <div onClick={() => setAside(null)} title="Click to dismiss">
               <BtwTurn answer={aside} src="commands" />
+            </div>
+          )}
+          {task.partial?.text && (
+            <div className="streaming">
+              <AgentTurn src={task.partial.agent} text={task.partial.text + ' ▍'} showName />
             </div>
           )}
           {task.busy && <Working label={`${task.busy.agent}${runLabel(task)} is ${task.busy.kind === 'review' ? 'reviewing' : task.busy.kind === 'test' ? 'running tests' : 'working'}`} since={task.busy.startedAt} onStop={stop} latest={latest} />}
@@ -220,7 +322,13 @@ export function TaskSession({
                 <span className={`check ${task.tests ? (task.tests.passed ? 'ok' : 'bad') : 'none'}`}>{task.tests ? (task.tests.passed ? '✓ tests' : '✗ tests') : '○ tests'}</span>
                 <span className={`check ${task.review ? (task.review.verdict === 'approve' ? (task.review.kind === 'self' ? 'self' : 'ok') : 'bad') : 'none'}`}>{task.reviewText}</span>
               </div>
-              <div className="merge-problems">Keep chatting below to refine the work. Apply changes whenever you’re ready.</div>
+              <div className="merge-problems">
+                {autoMerge
+                  ? task.gates.ok
+                    ? `Auto-merge is on: this is being applied to ${task.baseBranch}.`
+                    : `Auto-merge is on: this is applied to ${task.baseBranch} once it passes${task.reviewMode === 'none' ? '' : ' review'}${task.gates.problems.some((x) => /^tests/.test(x)) ? ' and tests' : ''}. Keep chatting to refine it.`
+                  : 'Keep chatting below to refine the work. Apply changes whenever you’re ready.'}
+              </div>
               {otherProblems.length > 0 && <div className="merge-problems">{otherProblems.join(' · ')}</div>}
               <div className="merge-actions">
                 <button className={`btn ${task.gates.ok ? 'primary' : ''}`} onClick={approve}>
@@ -253,15 +361,29 @@ export function TaskSession({
         <div className="session-composer">
           <SessionHelpers repo={repo} id={id} toast={toast} />
           {agents.find((a) => a.name === task.agent && !a.usable) && <div className="hint">{task.agent} is unavailable for this session. Choose another agent below to continue here.</div>}
-          {task.notes?.map((n, i) => <div className="step-line" key={i}>Queued{n.agent ? ` for ${n.agent}` : ''}: {n.text}</div>)}
-          <CommandMenu value={msg} commands={TASK_COMMANDS} agents={agents} onPick={setMsg} />
+          {todos && busy && <TodoList todos={todos} />}
+          {task.notes?.map((n, i) => (
+            <div className="step-line queued" key={i}>
+              Queued{n.agent ? ` for ${n.agent}` : ''}: {n.text}
+              <button className="link-btn" title="Take it back into the box to edit" onClick={() => void api.call('task:unqueue', { repo, id, index: i, text: n.text }).then(() => setMsg(n.text), (e) => toast('error', e.message))}>edit</button>
+              <button className="link-btn" title="Remove it from the queue" onClick={() => void api.call('task:unqueue', { repo, id, index: i, text: n.text }).catch((e) => toast('error', e.message))}>remove</button>
+            </div>
+          ))}
+          <CommandMenu value={msg} commands={TASK_COMMANDS} agents={agents} onPick={setMsg} repo={repo} />
           <Composer
             allowWhileBusy
             value={msg}
             onChange={setMsg}
             onSubmit={sendFollowUp}
             busy={busy}
-            placeholder={busy ? `Note for after this step, /btw to ask on the side, @agent to pick who…` : task.status === 'merged' ? 'Keep working in this conversation… (/ for commands, @ for agents)' : `Reply to ${fixAgent || task.agent}… (/ for commands, @ for agents)`}
+            onShiftTab={() => setPlanMode((m) => !m)}
+            footer={
+              <span className={`mode-hint ${planMode ? 'plan' : 'auto'}`}>
+                {planMode ? '⏸ plan mode on: the agent proposes a plan and waits' : '⏵ edits on'}
+                <span className="muted"> (shift+tab to cycle)</span>
+              </span>
+            }
+            placeholder={busy ? `Note for after this step, /btw to ask on the side, @agent to pick who…` : task.status === 'merged' ? 'Keep working in this conversation… (/ for commands, @ for agents and files)' : `Reply to ${fixAgent || task.agent}… (/ for commands, @ for agents and files)`}
             chips={
               <>
               <ChipSelect
@@ -470,4 +592,26 @@ function runLabel(task: TaskInfo): string {
   const r = [...task.runs].reverse().find((x) => !x.endedAt && x.agent === task.busy?.agent);
   const parts = [r?.model, r?.effort].filter(Boolean);
   return parts.length ? ` (${parts.join(' · ')})` : '';
+}
+
+/** Wrap a message so the agent plans instead of editing (Claude Code's plan mode). */
+export function planRequest(text: string): string {
+  return [
+    'PLAN MODE: do not change any files and do not run commands that modify anything.',
+    'Read and investigate as needed, then reply with a concise numbered plan for the request below and stop.',
+    'I will reply to approve or adjust the plan before you make changes.',
+    '',
+    `Request: ${text}`,
+  ].join(String.fromCharCode(10));
+}
+
+/** Size of the conversation the agent carried into its latest turn (like Claude Code's context readout). */
+function contextOf(runs: TaskInfo['runs'], agents: AgentInfo[]): { agent: string; tokens: number; window: number | null } | null {
+  // Only the last model call's context is a real measure; run totals add up every call and would overstate it.
+  const r = [...runs].reverse().find((x) => x.kind === 'write' || x.kind === 'fix');
+  if (!r?.contextTokens) return null;
+  const tokens = r.contextTokens;
+  const m = (r.model ?? agents.find((a) => a.name === r.agent)?.model ?? '').toLowerCase();
+  const window = /\[1m\]/.test(m) ? 1_000_000 : /claude|opus|sonnet|haiku|fable/.test(m) ? 200_000 : null;
+  return { agent: r.agent, tokens, window };
 }

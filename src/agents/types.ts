@@ -8,6 +8,12 @@ export type AgentEvent =
   | { kind: 'tool'; text: string }
   /** Output of the most recent tool call (command output, tool result), shown when you click that step. */
   | { kind: 'toolout'; text: string }
+  /** A file change as unified-diff lines (`-old` / `+new`), attached to the tool call that made it. */
+  | { kind: 'diff'; text: string }
+  /** The agent's to-do list as JSON `[{text, status}]` (status: pending | in_progress | completed). */
+  | { kind: 'todos'; text: string }
+  /** The model's visible reasoning (Claude's thinking blocks), shown collapsed. */
+  | { kind: 'thinking'; text: string }
   | { kind: 'info'; text: string }
   | { kind: 'error'; text: string };
 
@@ -28,6 +34,8 @@ export interface AgentRunRequest {
   onSpawn?: (pid: number) => void;
   /** Hard spend cap for this run, where the agent CLI supports one. */
   maxBudgetUsd?: number;
+  /** The reply being written so far, as it streams ('' once the message is complete). Adapters that cannot stream ignore it. */
+  onPartial?: (text: string) => void;
 }
 
 export interface AgentRunResult {
@@ -40,6 +48,8 @@ export interface AgentRunResult {
   inputTokens?: number;
   cachedInputTokens?: number;
   outputTokens?: number;
+  /** Size of the context on the last model call (input incl. cache), i.e. how full the conversation is. */
+  contextTokens?: number;
   durationMs: number;
   error?: string;
 }

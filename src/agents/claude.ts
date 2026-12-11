@@ -44,6 +44,8 @@ export const claudeCode: AgentAdapter = {
     if (config.effort) args.push('--effort', config.effort);
     if (req.resumeSessionId) args.push('--resume', req.resumeSessionId);
     if (req.maxBudgetUsd !== undefined) args.push('--max-budget-usd', req.maxBudgetUsd.toFixed(2));
+    // Stream the reply token by token for the live view, as Claude Code shows it.
+    if (req.onPartial) args.push('--include-partial-messages');
     args.push(...(config.extraArgs ?? []));
     if (req.mode === 'review') {
       args.push('--permission-mode', 'dontAsk', '--allowedTools', ...withShellTwins(REVIEW_TOOLS));
@@ -56,6 +58,9 @@ export const claudeCode: AgentAdapter = {
     let result: Record<string, any> | undefined;
     let sessionId: string | undefined;
     let lastText = '';
+    let partial = '';
+    let contextTokens: number | undefined;
+    let lastPartialAt = 0;
 
     const proc = await runProc(cmd, {
       cwd: req.cwd,
@@ -66,6 +71,7 @@ export const claudeCode: AgentAdapter = {
       timeoutMs: (config.timeoutMinutes ?? 45) * 60_000,
       logFile: req.logFile,
       onSpawn: req.onSpawn,
+      skipLogLine: req.onPartial ? (line) => line.startsWith('{"type":"stream_event"') : undefined,
       onStdoutLine(line) {
         let ev: any;
         try {
@@ -74,16 +80,41 @@ export const claudeCode: AgentAdapter = {
           req.onEvent({ kind: 'info', text: oneLine(line) });
           return;
         }
+        if (ev.type === 'stream_event') {
+          const e = ev.event ?? {};
+          if (e.type === 'message_start') partial = '';
+          else if (e.type === 'content_block_delta' && e.delta?.type === 'text_delta' && typeof e.delta.text === 'string') {
+            partial += e.delta.text;
+            // At most ~8 updates a second; the UI polls anyway.
+            if (Date.now() - lastPartialAt > 120) {
+              lastPartialAt = Date.now();
+              req.onPartial?.(partial);
+            }
+          }
+          return;
+        }
         if (ev.type === 'system' && ev.subtype === 'init') {
           sessionId = ev.session_id;
           req.onEvent({ kind: 'info', text: `session ${ev.session_id ?? '?'} · model ${ev.model ?? '?'}` });
         } else if (ev.type === 'assistant') {
+          const u = ev.message?.usage;
+          if (u) contextTokens = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) || contextTokens;
           for (const part of ev.message?.content ?? []) {
             if (part.type === 'text' && part.text?.trim()) {
+              partial = '';
+              req.onPartial?.('');
               lastText = part.text;
               req.onEvent({ kind: 'text', text: part.text });
+            } else if (part.type === 'thinking' && typeof part.thinking === 'string' && part.thinking.trim()) {
+              req.onEvent({ kind: 'thinking', text: part.thinking });
             } else if (part.type === 'tool_use') {
               req.onEvent({ kind: 'tool', text: describeTool(part.name, part.input) });
+              const diff = editDiff(part.name, part.input);
+              if (diff) req.onEvent({ kind: 'diff', text: diff });
+              if (part.name === 'TodoWrite' && Array.isArray(part.input?.todos)) {
+                const todos = part.input.todos.map((t: any) => ({ text: String(t.status === 'in_progress' ? (t.activeForm ?? t.content) : t.content ?? ''), status: t.status ?? 'pending' }));
+                req.onEvent({ kind: 'todos', text: JSON.stringify(todos) });
+              }
             }
           }
         } else if (ev.type === 'user') {
@@ -111,6 +142,7 @@ export const claudeCode: AgentAdapter = {
       inputTokens: result?.usage?.input_tokens,
       cachedInputTokens: (result?.usage?.cache_read_input_tokens ?? 0) + (result?.usage?.cache_creation_input_tokens ?? 0) || undefined,
       outputTokens: result?.usage?.output_tokens,
+      contextTokens,
       durationMs: Date.now() - started,
       error: isError
         ? proc.timedOut
@@ -130,6 +162,26 @@ export function inheritedSessionVars(): string[] {
   return Object.keys(process.env).filter(
     (k) => k === 'CLAUDECODE' || k === 'ANTHROPIC_BASE_URL' || k.startsWith('CLAUDE_CODE_') || k.startsWith('CLAUDE_AGENT_SDK_') || k === 'CLAUDE_PID' || k === 'CLAUDE_EFFORT',
   );
+}
+
+/** `-`/`+` lines for Edit, MultiEdit and Write calls, so the transcript can show the change inline like Claude Code. */
+export function editDiff(name: string, input: any): string | null {
+  const NL = String.fromCharCode(10);
+  const lines = (s: unknown) => String(s ?? '').split(NL);
+  const cap = (out: string[]) => (out.length > 400 ? [...out.slice(0, 400), `… ${out.length - 400} more lines`] : out).join(NL);
+  if (name === 'Edit' && input?.old_string !== undefined) {
+    return cap([...lines(input.old_string).map((l) => `-${l}`), ...lines(input.new_string).map((l) => `+${l}`)]);
+  }
+  if (name === 'MultiEdit' && Array.isArray(input?.edits)) {
+    const out: string[] = [];
+    input.edits.forEach((e: any, i: number) => {
+      if (i) out.push('@@');
+      out.push(...lines(e.old_string).map((l) => `-${l}`), ...lines(e.new_string).map((l) => `+${l}`));
+    });
+    return cap(out);
+  }
+  if (name === 'Write' && typeof input?.content === 'string') return cap(lines(input.content).map((l) => `+${l}`));
+  return null;
 }
 
 function describeTool(name: string, input: any): string {

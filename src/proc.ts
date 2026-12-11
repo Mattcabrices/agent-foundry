@@ -59,6 +59,8 @@ export interface ProcOptions {
   /** Raw stdout/stderr is appended here. */
   logFile?: string;
   onStdoutLine?: (line: string) => void;
+  /** Stdout lines for which this returns true are not written to logFile (e.g. streaming token deltas). */
+  skipLogLine?: (line: string) => boolean;
   /** Called with the child's pid right after it starts (so a stop can kill exactly this process tree). */
   onSpawn?: (pid: number) => void;
 }
@@ -96,12 +98,13 @@ export function runProc(cmd: Resolved, opts: ProcOptions): Promise<ProcResult> {
 
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
-      log(chunk);
+      if (!opts.skipLogLine) log(chunk);
       buf += chunk;
       let i: number;
       while ((i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i).replace(/\r$/, '');
         buf = buf.slice(i + 1);
+        if (opts.skipLogLine && !opts.skipLogLine(line)) log(line + '\n');
         if (line.trim()) opts.onStdoutLine?.(line);
       }
     });
@@ -127,7 +130,10 @@ export function runProc(cmd: Resolved, opts: ProcOptions): Promise<ProcResult> {
     child.on('close', (code) => {
       if (timer) clearTimeout(timer);
       if (child.pid) active.delete(child.pid);
-      if (buf.trim()) opts.onStdoutLine?.(buf.trim());
+      if (buf.trim()) {
+        if (opts.skipLogLine && !opts.skipLogLine(buf)) log(buf);
+        opts.onStdoutLine?.(buf.trim());
+      }
       resolve({ code: code ?? (timedOut ? 124 : 1), stderr, timedOut });
     });
 

@@ -44,6 +44,7 @@ export const antigravity: AgentAdapter = {
     let sessionId: string | undefined;
     let result: any;
     let text = '';
+    let partialAt = 0;
 
     const { env, unset } = agentEnv(config);
     const proc = await runProc(cmd, {
@@ -66,9 +67,17 @@ export const antigravity: AgentAdapter = {
           req.onEvent({ kind: 'info', text: `session ${sessionId} · model ${ev.init?.model ?? '?'}` });
         } else if (ev.event === 'step_update') {
           const s = ev.step_update ?? {};
-          if (s.text_delta) text += s.text_delta;
+          if (s.text_delta) {
+            text += s.text_delta;
+            // Stream the reply as it is written (throttled), like the Claude adapter.
+            if (req.onPartial && s.step_type === 'agent_response' && Date.now() - partialAt > 120) {
+              partialAt = Date.now();
+              req.onPartial(text);
+            }
+          }
           if (s.state === 'DONE') {
             if (s.step_type === 'agent_response' && text.trim()) {
+              req.onPartial?.('');
               req.onEvent({ kind: 'text', text });
               text = '';
             } else if (s.step_type && s.step_type !== 'user_input' && s.step_type !== 'agent_response') {

@@ -1,22 +1,30 @@
 /** Conversation rendering in the style of Claude Code: user turns, plain agent text, summarised tool use. */
 import React, { useState } from 'react';
-import { agentColor, duration, type FeedEvent } from './api.ts';
+import { agentColor, api, duration, type FeedEvent } from './api.ts';
 import { Markdown } from './markdown.tsx';
 
 export interface ToolItem {
   text: string;
   /** What the step produced (command output, tool result), when the agent reported it. */
   out?: string;
+  /** For file edits: `-old` / `+new` lines, shown inline like Claude Code's Update(file) blocks. */
+  diff?: string;
+}
+
+export interface Todo {
+  text: string;
+  status: 'pending' | 'in_progress' | 'completed';
 }
 
 export type Block =
-  | { type: 'user'; text: string }
+  | { type: 'user'; text: string; at?: string }
   | { type: 'step'; text: string }
-  | { type: 'text'; src: string; text: string }
+  | { type: 'text'; src: string; text: string; at?: string }
   | { type: 'tools'; src: string; items: ToolItem[] }
   | { type: 'output'; lines: string[] }
   | { type: 'error'; src: string; text: string }
   | { type: 'btw'; text: string }
+  | { type: 'thinking'; src: string; text: string }
   | { type: 'btw-answer'; src: string; text: string }
   | { type: 'info'; src: string; text: string };
 
@@ -41,11 +49,20 @@ export function toBlocks(events: FeedEvent[]): Block[] {
           break;
         }
       }
-    } else if (e.kind === 'user') out.push({ type: 'user', text: e.text });
-    else if (e.kind === 'text') out.push({ type: 'text', src: e.src, text: e.text });
+    } else if (e.kind === 'diff') {
+      for (let i = out.length - 1; i >= 0; i--) {
+        const b = out[i];
+        if (b.type === 'tools' && b.src === e.src) {
+          b.items[b.items.length - 1].diff = e.text;
+          break;
+        }
+      }
+    } else if (e.kind === 'user') out.push({ type: 'user', text: e.text, at: e.ts });
+    else if (e.kind === 'text') out.push({ type: 'text', src: e.src, text: e.text, at: e.ts });
     else if (e.kind === 'step') out.push({ type: 'step', text: e.text });
     else if (e.kind === 'error') out.push({ type: 'error', src: e.src, text: e.text });
     else if (e.kind === 'btw') out.push({ type: 'btw', text: e.text });
+    else if (e.kind === 'thinking') out.push({ type: 'thinking', src: e.src, text: e.text });
     else if (e.kind === 'btw-answer') out.push({ type: 'btw-answer', src: e.src, text: e.text });
   }
   return out;
@@ -60,6 +77,64 @@ export function latestTool(events: FeedEvent[]): ToolItem | null {
     if (b.type === 'output') return { text: 'Test output', out: b.lines.slice(-200).join('\n') };
   }
   return null;
+}
+
+/** The agent's latest to-do list, as Claude Code pins it while it works. */
+export function latestTodos(events: FeedEvent[]): Todo[] | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (e.kind === 'user') return null;
+    if (e.kind === 'todos') {
+      try {
+        return JSON.parse(e.text);
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+export function TodoList({ todos }: { todos: Todo[] }) {
+  const [open, setOpen] = useState(true);
+  const done = todos.filter((t) => t.status === 'completed').length;
+  return (
+    <div className="todo-list">
+      <button className="todo-head" onClick={() => setOpen((o) => !o)}>
+        {open ? '▾' : '▸'} To-dos <span className="muted">· {done}/{todos.length} done</span>
+      </button>
+      {open && (
+        <ul>
+          {todos.map((t, i) => (
+            <li key={i} className={`todo ${t.status}`}>
+              <span className="todo-box">{t.status === 'completed' ? '☑' : t.status === 'in_progress' ? '◼' : '☐'}</span>
+              {t.text}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** Colored `-`/`+` lines for an edit. */
+export function DiffView({ diff }: { diff: string }) {
+  return (
+    <pre className="inline-diff">
+      {diff.split(String.fromCharCode(10)).map((l, i) => (
+        <div key={i} className={l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : 'ctx'}>
+          {l || ' '}
+        </div>
+      ))}
+    </pre>
+  );
+}
+
+function diffCounts(diff: string): string {
+  const ls = diff.split(String.fromCharCode(10));
+  const add = ls.filter((l) => l.startsWith('+')).length;
+  const del = ls.filter((l) => l.startsWith('-')).length;
+  return `+${add}${del ? ` −${del}` : ''}`;
 }
 
 /** "Read 3 files · Edited 2 files · Ran 2 commands", like Claude Code's collapsed tool summary. */
@@ -96,18 +171,50 @@ function stripVerdict(text: string): string {
   return text.replace(/\n?\s*\**VERDICT:\s*\**\s*(APPROVE|CHANGES[_ ]REQUESTED)\**\s*$/i, '').trimEnd();
 }
 
-export function UserTurn({ text, label = 'You' }: { text: string; label?: string }) {
+/** "Today 3:42 PM" style tooltip for a message time. */
+function when(at?: string): string | undefined {
+  if (!at) return undefined;
+  const d = new Date(at);
+  return isNaN(d.getTime()) ? undefined : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+export function UserTurn({ text, label = 'You', at }: { text: string; label?: string; at?: string }) {
+  // Plan-mode messages carry instructions for the agent; show just the request, marked as a plan.
+  const plan = /^PLAN MODE:[\s\S]*?\nRequest: ([\s\S]*)$/.exec(text);
   return (
-    <div className="turn-user">
-      <div className="turn-label">{label}</div>
-      <div className="turn-user-text">{text}</div>
+    <div className="turn-user" title={when(at)}>
+      <div className="turn-label">
+        {label}
+        {plan && <span className="plan-tag">⏸ plan mode</span>}
+      </div>
+      <div className="turn-user-text">{(plan ? plan[1] : text).replace(/\[image: [^\]]+\]\s*/g, '')}</div>
+      {[...text.matchAll(/\[image: ([^\]]+)\]/g)].length > 0 && (
+        <div className="turn-images">
+          {[...text.matchAll(/\[image: ([^\]]+)\]/g)].map((m, i) => (
+            <ImageThumb key={i} path={m[1]} n={i + 1} />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
 
-export const AgentTurn = React.memo(function AgentTurn({ src, text, showName }: { src: string; text: string; showName: boolean }) {
+export const AgentTurn = React.memo(function AgentTurn({ src, text, showName, at }: { src: string; text: string; showName: boolean; at?: string }) {
+  const [copied, setCopied] = useState(false);
   return (
-    <div className="turn-agent">
+    <div className="turn-agent" title={when(at)}>
+      <button
+        className="copy-btn turn-copy"
+        title="Copy message"
+        onClick={() => {
+          void navigator.clipboard.writeText(stripVerdict(text)).then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1200);
+          });
+        }}
+      >
+        {copied ? 'Copied' : 'Copy'}
+      </button>
       {showName && (
         <div className="turn-label" style={{ color: agentColor(src) }}>
           <span className="agent-mark" style={{ background: agentColor(src) }} />
@@ -141,14 +248,18 @@ export function BtwTurn({ question, answer, src }: { question?: string; answer?:
 }
 
 function ToolLine({ item }: { item: ToolItem }) {
-  const [open, setOpen] = useState(false);
+  // Edits open by default, as Claude Code shows the change right under Update(file).
+  const [open, setOpen] = useState(Boolean(item.diff));
+  const has = Boolean(item.out || item.diff);
   return (
-    <div className={`tool-item ${item.out ? 'has-out' : ''}`}>
-      <button className="tool-line" onClick={() => item.out && setOpen((o) => !o)} title={item.out ? 'Click to see what this step produced' : 'No output reported for this step'}>
-        {item.out ? (open ? '▾ ' : '▸ ') : '· '}
+    <div className={`tool-item ${has ? 'has-out' : ''}`}>
+      <button className="tool-line" onClick={() => has && setOpen((o) => !o)} title={has ? 'Click to see what this step produced' : 'No output reported for this step'}>
+        {has ? (open ? '▾ ' : '▸ ') : '· '}
         {item.text}
+        {item.diff && <span className="diff-count"> {diffCounts(item.diff)}</span>}
       </button>
-      {open && item.out && <pre className="output-pre">{item.out}</pre>}
+      {open && item.diff && <DiffView diff={item.diff} />}
+      {open && item.out && !item.diff && <pre className="output-pre">{item.out}</pre>}
     </div>
   );
 }
@@ -181,6 +292,7 @@ export function Working({ label, since, onStop, latest }: { label: string; since
           {label}
           {since && <span className="muted"> · {duration(since)}</span>}
           <span className="muted"> · {open ? 'hide output' : 'show output'}</span>
+          {onStop && <span className="muted working-hint"> · esc to interrupt</span>}
         </button>
         {onStop && (
           <button className="btn danger small" onClick={onStop} title="Stop (Esc)">
@@ -191,7 +303,7 @@ export function Working({ label, since, onStop, latest }: { label: string; since
       {open && (
         <div className="live-output">
           <div className="live-step mono">{latest ? latest.text : 'Starting…'}</div>
-          {latest?.out ? <pre className="output-pre">{latest.out}</pre> : <div className="muted small">No output from this step yet.</div>}
+          {latest?.diff ? <DiffView diff={latest.diff} /> : latest?.out ? <pre className="output-pre">{latest.out}</pre> : <div className="muted small">No output from this step yet.</div>}
         </div>
       )}
     </div>
@@ -199,8 +311,15 @@ export function Working({ label, since, onStop, latest }: { label: string; since
 }
 
 /** Memoised: typing in the composer re-renders the session, and re-parsing every turn's Markdown per keystroke made typing lag. */
-export const Transcript = React.memo(function Transcript({ events, prompt, promptLabel }: { events: FeedEvent[]; prompt?: string; promptLabel?: string }) {
+export const Transcript = React.memo(function Transcript({ events, prompt, promptLabel, onRetry }: { events: FeedEvent[]; prompt?: string; promptLabel?: string; onRetry?: () => void }) {
   const blocks = toBlocks(events);
+  // Retry is offered only when the conversation ended in an error.
+  let lastError = -1;
+  for (let k = blocks.length - 1; k >= 0; k--) {
+    const t = blocks[k].type;
+    if (t === 'error') { lastError = k; break; }
+    if (t === 'user' || t === 'text' || t === 'tools') break;
+  }
   let lastSpeaker = '';
   return (
     <>
@@ -209,14 +328,21 @@ export const Transcript = React.memo(function Transcript({ events, prompt, promp
         switch (b.type) {
           case 'user':
             lastSpeaker = 'you';
-            return <UserTurn key={i} text={b.text} />;
+            return <UserTurn key={i} text={b.text} at={b.at} />;
           case 'text': {
             const show = lastSpeaker !== b.src;
             lastSpeaker = b.src;
-            return <AgentTurn key={i} src={b.src} text={b.text} showName={show} />;
+            return <AgentTurn key={i} src={b.src} text={b.text} showName={show} at={b.at} />;
           }
           case 'tools':
             return <ToolSummary key={i} src={b.src} items={b.items} />;
+          case 'thinking':
+            return (
+              <details key={i} className="thinking">
+                <summary>✻ Thinking</summary>
+                <div className="thinking-body">{b.text}</div>
+              </details>
+            );
           case 'btw':
             return <BtwTurn key={i} question={b.text} />;
           case 'btw-answer':
@@ -246,6 +372,11 @@ export const Transcript = React.memo(function Transcript({ events, prompt, promp
             return (
               <div key={i} className="turn-error">
                 <strong>{b.src}</strong> {b.text}
+                {onRetry && i === lastError && (
+                  <button className="link-btn retry-btn" onClick={onRetry} title="Send your last message again">
+                    Retry
+                  </button>
+                )}
               </div>
             );
           default:
@@ -255,3 +386,26 @@ export const Transcript = React.memo(function Transcript({ events, prompt, promp
     </>
   );
 });
+
+/** A screenshot you attached, shown as a thumbnail (click to open it full size), like Claude Code's [Image #1]. */
+function ImageThumb({ path, n }: { path: string; n: number }) {
+  const [src, setSrc] = useState<string | null | undefined>(undefined);
+  const [big, setBig] = useState(false);
+  React.useEffect(() => {
+    let alive = true;
+    api.call<string | null>('attachments:read', { path }).then((s) => { if (alive) setSrc(s); }, () => { if (alive) setSrc(null); });
+    return () => { alive = false; };
+  }, [path]);
+  if (src === null) return <span className="image-chip" title={path}>[Image #{n}] (missing)</span>;
+  if (!src) return <span className="image-chip">[Image #{n}]</span>;
+  return (
+    <>
+      <img className="image-thumb" src={src} alt={`Image #${n}`} title={path} onClick={() => setBig(true)} />
+      {big && (
+        <div className="image-overlay" onClick={() => setBig(false)}>
+          <img src={src} alt={`Image #${n}`} />
+        </div>
+      )}
+    </>
+  );
+}

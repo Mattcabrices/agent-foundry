@@ -466,6 +466,10 @@ function printEvent(e: FeedEvent, prefix?: string): void {
       console.log(p + c.bold('you › ') + e.text);
       break;
     case 'toolout':
+    case 'diff':
+    case 'todos':
+    case 'thinking':
+      // Detail the desktop app shows on demand; too noisy for the terminal feed.
       break;
     case 'btw':
       console.log(p + c.bold('btw › ') + e.text);

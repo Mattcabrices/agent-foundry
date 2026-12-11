@@ -1,6 +1,9 @@
 /** Agent Foundry desktop app: Claude Code-style layout (sessions sidebar, conversation, side pane). */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { applyTheme } from './theme.ts';
+import { FindBar } from './find.tsx';
+import { ShortcutHelp } from './shortcuts.tsx';
 import { agentColor, ago, api, type Project, type TaskInfo } from './api.ts';
 import { Delegations } from './delegations.tsx';
 import { StatusDot } from './common.tsx';
@@ -51,6 +54,17 @@ function App() {
   const [leadActive, setLeadActive] = useState(false);
   const [leadPending, setLeadPending] = useState<{ text: string; setup: TeamSetup | null } | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  /** Right-click menu on a session row, as in Claude Code's sidebar. */
+  const [menu, setMenu] = useState<{ x: number; y: number; task: TaskInfo } | null>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenu(null); };
+    window.addEventListener('click', close);
+    window.addEventListener('blur', close);
+    window.addEventListener('keydown', onKey);
+    return () => { window.removeEventListener('click', close); window.removeEventListener('blur', close); window.removeEventListener('keydown', onKey); };
+  }, [menu]);
   const searchRef = useRef<HTMLInputElement>(null);
   const repoRef = useRef(repo);
   repoRef.current = repo;
@@ -195,7 +209,16 @@ function App() {
   const row = (t: TaskInfo) => {
     const sub = subtitle(t);
     return (
-      <button key={t.id} className={`session-row ${sel.kind === 'task' && sel.id === t.id ? 'active' : ''}`} onClick={() => openTask(t.id)} title={t.title}>
+      <button
+        key={t.id}
+        className={`session-row ${sel.kind === 'task' && sel.id === t.id ? 'active' : ''}`}
+        onClick={() => openTask(t.id)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setMenu({ x: e.clientX, y: e.clientY, task: t });
+        }}
+        title={t.title}
+      >
         <StatusDot task={t} />
         <div className="session-row-body">
           <div className="session-row-title">{t.title}</div>
@@ -265,7 +288,12 @@ function App() {
 
                 <div className="side-section">Sessions</div>
                 {loaded && open.filter(match).length === 0 && <div className="muted small side-empty">No open sessions. Ctrl+N to start one.</div>}
-                {open.filter(match).map(row)}
+                {byDay(open.filter(match)).map(([label, list]) => (
+                  <React.Fragment key={label}>
+                    <div className="side-day">{label}</div>
+                    {list.map(row)}
+                  </React.Fragment>
+                ))}
 
                 {closed.length > 0 && (
                   <>
@@ -326,6 +354,30 @@ function App() {
 
       {showPane && sel.kind === 'task' && pane && repo && <RightPane repo={repo} id={sel.id} pane={pane} setPane={setPane} />}
 
+      {menu && repo && (
+        <div className="context-menu" style={{ left: menu.x, top: menu.y }} onClick={(e) => e.stopPropagation()}>
+          <button onClick={() => {
+            // Electron has no prompt(): open the session and start its inline title edit.
+            const t = menu.task; setMenu(null);
+            openTask(t.id);
+            setTimeout(() => window.dispatchEvent(new CustomEvent('foundry:rename', { detail: t.id })), 300);
+          }}>Rename</button>
+          <button onClick={() => {
+            const t = menu.task; setMenu(null);
+            void api.call('task:action', { repo, id: t.id, action: 'archive' }).then((m) => { toast('info', String(m)); void refreshTasks(); }, (e) => toast('error', e.message));
+          }}>Archive</button>
+          <button onClick={() => {
+            const t = menu.task; setMenu(null);
+            void api.call('open:path', { path: t.worktree, where: 'folder' }).catch((e) => toast('error', e.message));
+          }}>Open folder</button>
+          <button onClick={() => {
+            const t = menu.task; setMenu(null);
+            void navigator.clipboard.writeText(t.branch).then(() => toast('info', `Copied ${t.branch}`));
+          }}>Copy branch name</button>
+        </div>
+      )}
+      <FindBar />
+      <ShortcutHelp />
       <div className="toasts">
         {toasts.map((t) => (
           <div key={t.id} className={`toast toast-${t.tone}`} onClick={() => setToasts((x) => x.filter((y) => y.id !== t.id))}>
@@ -337,4 +389,30 @@ function App() {
   );
 }
 
+/** Sessions grouped by when they last changed, like Claude Code's sidebar (working sessions stay on top). */
+function byDay(tasks: TaskInfo[]): Array<[string, TaskInfo[]]> {
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const day = 24 * 3600 * 1000;
+  const label = (t: TaskInfo) => {
+    if (t.busy || t.operation || t.status === 'running') return 'Working';
+    const at = new Date(t.updatedAt).getTime();
+    if (at >= startOfToday.getTime()) return 'Today';
+    if (at >= startOfToday.getTime() - day) return 'Yesterday';
+    if (at >= startOfToday.getTime() - 6 * day) return 'Previous 7 days';
+    return 'Older';
+  };
+  const order = ['Working', 'Today', 'Yesterday', 'Previous 7 days', 'Older'];
+  const groups = new Map<string, TaskInfo[]>();
+  for (const t of tasks) {
+    const l = label(t);
+    groups.set(l, [...(groups.get(l) ?? []), t]);
+  }
+  return order.filter((l) => groups.has(l)).map((l) => [l, groups.get(l)!.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))]);
+}
+
+applyTheme();
+// Dropping a file outside the message box does nothing (instead of the browser opening it).
+window.addEventListener('dragover', (e) => e.preventDefault());
+window.addEventListener('drop', (e) => e.preventDefault());
 createRoot(document.getElementById('root')!).render(<App />);

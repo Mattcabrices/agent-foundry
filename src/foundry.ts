@@ -175,7 +175,7 @@ export class Foundry {
     this.preflightBudget(agent);
     let baseSha = opts.base ? g.git(this.repo, ['rev-parse', opts.base.ref]) : g.headSha(this.repo);
     const baseBranch = g.currentBranch(this.repo);
-    const title = opts.title ?? firstLine(prompt, 72);
+    const title = opts.title ?? shortTitle(prompt);
     const slug = slugify(title);
 
     const task = this.store.create((id) => ({
@@ -1139,9 +1139,12 @@ export class Foundry {
         onSpawn,
         resumeSessionId: opts.resumeSessionId,
         maxBudgetUsd,
+        onPartial: (text) => setLivePartial(this.repo, task.id, text ? { agent, text } : null),
       });
     } catch (e: any) {
       res = { ok: false, exitCode: -1, summary: '', durationMs: 0, error: e.message };
+    } finally {
+      setLivePartial(this.repo, task.id, null);
     }
     if (this.recordAvailability(agent, res)) this.step(task.id, `${agent} reached its usage limit and is disabled for this session. Continue here with another agent.`);
     if (!res.ok && res.error) this.emit(task.id, agent, 'error', res.error);
@@ -1158,6 +1161,7 @@ export class Foundry {
         rateLimits: res.rateLimits,
         costUsd: runCost(config, res),
         inputTokens: res.inputTokens,
+        contextTokens: res.contextTokens,
         cachedInputTokens: res.cachedInputTokens,
         outputTokens: res.outputTokens,
         resumed: opts.resumeSessionId ? true : undefined,
@@ -1209,6 +1213,26 @@ function firstLine(s: string, max: number): string {
   return line.length > max ? line.slice(0, max - 1) + '…' : line;
 }
 
+/**
+ * A short session title from a prompt, the way Claude Code names sessions: no greeting, no attachments or long
+ * asides in parentheses, the first sentence, at most `max` characters on a word boundary.
+ */
+export function shortTitle(prompt: string, max = 60): string {
+  let t = prompt.replace(/\[image: [^\]]*\]/g, ' ').trim().split(/\r?\n/).find((l) => l.trim()) ?? '';
+  t = t.replace(/^(hi|hey|hello|ok|okay|so)\b[^,.!]{0,24}[,.!]\s*/i, '');
+  t = t.replace(/^(please|pls|can you|could you)\s+/i, '');
+  t = t.replace(/\s\([^)]{12,}\)/g, '');
+  const sentence = /^(.{12,}?[.!?])\s/.exec(t + ' ');
+  if (sentence) t = sentence[1].replace(/[.]$/, '');
+  t = t.replace(/\s+/g, ' ').trim();
+  if (t.length > max) {
+    const cut = t.slice(0, max - 1);
+    const space = cut.lastIndexOf(' ');
+    t = (space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,;:]+$/, '') + '…';
+  }
+  return t ? t[0].toUpperCase() + t.slice(1) : firstLine(prompt, max);
+}
+
 function slugify(s: string): string {
   return (
     s
@@ -1223,6 +1247,16 @@ function slugify(s: string): string {
 }
 
 /** Agents a message asks not to use: "keep deepseek off", "don't use gemini", "no codex", "without claude". */
+/** Replies being written right now, by `${repo}#${taskId}` (in memory only; shown live while an agent types). */
+const livePartials = new Map<string, { agent: string; text: string }>();
+function setLivePartial(repo: string, id: number, v: { agent: string; text: string } | null): void {
+  if (v) livePartials.set(`${repo}#${id}`, v);
+  else livePartials.delete(`${repo}#${id}`);
+}
+export function livePartial(repo: string, id: number): { agent: string; text: string } | null {
+  return livePartials.get(`${repo}#${id}`) ?? null;
+}
+
 export function agentsToAvoid(text: string, names: string[]): string[] {
   const t = text.toLowerCase().replace(/[’`]/g, "'");
   return names.filter((n) => {

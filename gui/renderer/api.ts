@@ -2,7 +2,7 @@
 
 export interface FoundryBridge {
   call<T = any>(name: string, payload?: unknown): Promise<T>;
-  on(channel: 'foundry:notify' | 'foundry:ops' | 'foundry:task-created' | 'foundry:lead', cb: (payload: any) => void): () => void;
+  on(channel: 'foundry:notify' | 'foundry:ops' | 'foundry:task-created' | 'foundry:lead' | 'foundry:lead-partial' | 'foundry:find', cb: (payload: any) => void): () => void;
 }
 
 declare global {
@@ -37,7 +37,9 @@ export interface RunInfo {
   error?: string;
   costUsd?: number;
   inputTokens?: number;
+  cachedInputTokens?: number;
   outputTokens?: number;
+  contextTokens?: number;
   resumed?: boolean;
   logFile: string;
 }
@@ -59,6 +61,7 @@ export interface TaskInfo {
   stopRequested: boolean;
   operation: string | null;
   busy: { kind: string; agent: string; startedAt: string } | null;
+  partial?: { agent: string; text: string } | null;
   tests: { passed: boolean; exitCode: number } | null;
   review: { verdict: 'approve' | 'changes' | 'unknown'; agent: string; notes: string; kind?: 'cross' | 'self' } | null;
   reviewText: string;
@@ -77,7 +80,7 @@ export interface TaskInfo {
 export interface FeedEvent {
   ts: string;
   src: string;
-  kind: 'text' | 'tool' | 'toolout' | 'info' | 'error' | 'step' | 'output' | 'user' | 'btw' | 'btw-answer';
+  kind: 'text' | 'tool' | 'toolout' | 'diff' | 'todos' | 'thinking' | 'info' | 'error' | 'step' | 'output' | 'user' | 'btw' | 'btw-answer';
   text: string;
 }
 

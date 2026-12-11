@@ -2,6 +2,7 @@
 import React, { useEffect, useState } from 'react';
 import { api, type AgentInfo, type Project } from './api.ts';
 import { ChipSelect, Composer } from './common.tsx';
+import { CommandMenu } from './commands.tsx';
 import { setupLabel, TeamSetupDialog, type TeamSetup } from './team.tsx';
 
 type ToastFn = (tone: 'ok' | 'error' | 'info', text: string) => void;
@@ -33,6 +34,8 @@ export function NewSession({
   const [review, setReview] = useState<'' | 'cross' | 'self' | 'none'>('');
   const [defaults, setDefaults] = useState<{ defaultAgent: string; defaultReviewer: string; reviewMode: string; testCommand: string | null } | null>(null);
   const [sending, setSending] = useState(false);
+  const [autoMerge, setAutoMerge] = useState(false);
+  useEffect(() => { void api.call<boolean>('tasks:autoMerge', {}).then(setAutoMerge, () => {}); }, []);
 
   const loadPresets = () => api.call('team:options', { repo }).then((o) => setPresets(o.presets ?? {}), () => {});
   useEffect(() => {
@@ -179,11 +182,23 @@ export function NewSession({
             ? 'Pick the folder to work in with the 📁 chip below, or just type: you will be asked for one when you send.'
             : effectiveMode === 'lead'
               ? 'The lead reads the code, splits the work and hands pieces to the other agents. You merge the results.'
-              : 'The agent works in its own branch and worktree. It gets tested and reviewed, then you merge it.'}
+              : autoMerge
+                ? 'The agent works in its own branch and worktree. Once it passes its tests and review it is applied to your branch automatically.'
+                : 'The agent works in its own branch and worktree. It gets tested and reviewed, then you merge it.'}
         </p>
+        <CommandMenu value={text} commands={[]} agents={[]} onPick={setText} repo={repo ?? undefined} />
         <Composer
           large
           autoFocus
+          onShiftTab={effectiveMode === 'task' ? () => setFlow((f) => (f === 'auto' ? 'run' : f === 'run' ? 'plan' : 'auto')) : undefined}
+          footer={
+            effectiveMode === 'task' ? (
+              <span className={`mode-hint ${flow}`}>
+                {flow === 'auto' ? '⏵ build → test → review' : flow === 'run' ? '⏵⏵ build only, no checks' : '⏸ plan mode: splits the work into tasks first'}
+                <span className="muted"> (shift+tab to cycle)</span>
+              </span>
+            ) : null
+          }
           value={text}
           onChange={setText}
           onSubmit={submit}
@@ -192,7 +207,7 @@ export function NewSession({
           chips={chips}
         />
         <div className="home-hint muted small">
-          Enter to send · Shift+Enter for a new line{defaults?.testCommand ? ` · tests: ${defaults.testCommand}` : ''} · ⚙ Customize shows what each choice uses
+          Enter to send · Shift+Enter for a new line · Ctrl+/ for shortcuts{defaults?.testCommand ? ` · tests: ${defaults.testCommand}` : ''} · ⚙ Customize shows what each choice uses
         </div>
       </div>
       {dialog && repo && (

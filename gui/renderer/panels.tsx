@@ -1,6 +1,8 @@
 /** Pages: plans, settings, agents, spend and shared memory. */
 import React, { useEffect, useMemo, useState } from 'react';
 import { agentColor, api, type AgentInfo } from './api.ts';
+import { AutomationToggles } from './delegations.tsx';
+import { setThemeChoice, themeChoice, type ThemeChoice } from './theme.ts';
 import { Markdown } from './markdown.tsx';
 
 type ToastFn = (tone: 'ok' | 'error' | 'info', text: string) => void;
@@ -203,6 +205,14 @@ export function SettingsPanel({ repo, toast }: { repo: string; toast: ToastFn })
           </button>
         </div>
       )}
+      <div className="card">
+        <h3>Automation</h3>
+        <AutomationToggles toast={toast} />
+      </div>
+      <div className="card">
+        <h3>Appearance</h3>
+        <ThemePicker />
+      </div>
       {sections.map((sec) => (
         <div key={sec} className="card">
           <div className="row">
@@ -446,6 +456,28 @@ export function MemoryPanel({ repo, toast }: { repo: string; toast: ToastFn }) {
           Sync to AGENTS.md / CLAUDE.md
         </button>
       </div>
+    </div>
+  );
+}
+
+function ThemePicker() {
+  const [choice, setChoice] = React.useState<ThemeChoice>(themeChoice());
+  return (
+    <div className="theme-picker">
+      {(['system', 'dark', 'light'] as const).map((c) => (
+        <label key={c} className="auto-approve">
+          <input
+            type="radio"
+            name="theme"
+            checked={choice === c}
+            onChange={() => {
+              setThemeChoice(c);
+              setChoice(c);
+            }}
+          />{' '}
+          {c === 'system' ? 'Match system' : c === 'dark' ? 'Dark' : 'Light'}
+        </label>
+      ))}
     </div>
   );
 }

@@ -240,7 +240,11 @@ Writing "keep deepseek off", "don't use gemini", "no codex" or "without claude" 
 
 ### Auto-approve helper requests
 
-When an agent asks for a helper (for example Codex asking Claude to review), the request appears under **Helper requests** for you to approve. Tick **Auto-approve helper requests** there to start them without asking. Auto-approve only starts agents that are enabled for that session, and at most 6 per parent task; anything beyond that waits for you with the reason shown. The setting is saved in `~/.foundry/gui.json` (`autoApproveHelpers`).
+When an agent asks for a helper (for example Codex asking Claude to review), the request appears under **Helper requests** at the top of the window for you to approve; the bar only shows while something is waiting. Tick **Auto-approve helper requests** in **Settings → Automation** to start them without asking. Auto-approve only starts agents that are enabled for that session, and at most 6 per parent task; anything beyond that waits for you with the reason shown. The setting is saved in `~/.foundry/gui.json` (`autoApproveHelpers`).
+
+### Auto-merge
+
+**Settings → Automation → Auto-merge tasks that pass review** merges a task into the branch it started from as soon as its reviewer approves it (and its tests pass, if the project has a test command) and every approval gate is met. A task started with **Review: none** merges as soon as its gates pass, so with auto-merge on it behaves like Claude Code: the change lands in your folder when the agent finishes. A merge that fails (for example a conflict) leaves the task for you, with the reason in its conversation; **Sync** then brings it up to date and it is merged after the next approval. Saved in `~/.foundry/gui.json` (`autoMergeReady`).
 
 ### In the conversation: models, output, /btw and @agent
 
@@ -253,7 +257,34 @@ Like Claude Code, the composer understands a few commands. Type `/` or `@` to se
 | `/stop` | Stop the current step (same as Esc, Ctrl+C or ■ Stop). |
 | `/review [agent]`, `/test`, `/recheck` | Review, run tests, or run the full test/review/fix loop. |
 | `/model <name>`, `/effort <level>` | Model and effort for your next reply. The chips next to the agent picker do the same. |
+| `/plan <request>` | Plan mode for one message: the agent investigates and replies with a numbered plan without changing anything; your next reply is the go-ahead. `/plan` alone, or Shift+Tab in the box, toggles plan mode. |
+| `@path/to/file` | Mention a project file. Typing `@` suggests files (and agents at the start of a message). |
+| `/clear` (or `/new`) | Start a new session, like Ctrl+N; this one stays in the sidebar. |
+| `/diff`, `/cost` | Open the Changes pane; show what the session has cost per agent. |
+| `/undo` | Undo the last change in the session (like Claude Code's rewind): drops the newest commit on the task branch, before it is applied. Recoverable with `git reflog`. |
 | `/help` | List the commands. |
+
+More Claude Code habits that work here:
+
+- **Up / Down** in an empty box (or at its start) walks through your earlier prompts.
+- **Paste or drop a screenshot** into the box: it is saved under `~/.foundry/attachments/` and referenced as `[image: path]`, which agents open to look at it. Your message shows it as a thumbnail (click for full size).
+- The **lead** has plan mode too (Shift+Tab or `/plan`: it proposes a plan without starting tasks), and a notification when its turn finishes in the background.
+- A **queued message** can be taken back to **edit** or **removed** before it is delivered; a turn that ended in an error shows **Retry** (sends your last message again); hover a message for its time.
+- **Right-click a session** in the sidebar for Rename, Archive, Open folder and Copy branch name. Codex reasoning summaries, when it reports them, show as **✻ Thinking** too.
+- **Esc Esc** while the agent is idle offers to undo the last change, like Claude Code's rewind (same as `/undo`).
+- **Replies stream in as they are written** for Claude, DeepSeek, Gemini and the lead, like Claude Code; Codex shows its reply when the message is done (its CLI sends no partial text).
+- **Edits show inline** as red/green diffs under the step that made them (Claude), and the agent's **to-do list** (Claude's TodoWrite, Codex's plan) is pinned above the box while it works.
+- A reply that changes nothing (a question, a plan) does not trigger new tests or a review.
+- **Shift+Tab** on the home screen cycles build → build only → plan mode.
+- **Copy** buttons appear on code blocks and messages on hover; **double-click a session title** to rename it.
+- A system notification appears when work finishes while the window is in the background.
+- **Settings → Appearance**: Dark (default), Light, or Match system.
+- Agent messages render **tables, quotes, rules, italics and strikethrough**; Claude's reasoning shows as a collapsed **✻ Thinking** line.
+- The sidebar groups sessions into **Working, Today, Yesterday, Previous 7 days, Older**.
+- **Ctrl+/** lists the keyboard shortcuts. New sessions get **short titles** (no greeting, first sentence, up to 60 characters); double-click to rename.
+- **Ctrl+F** finds text in the conversation (Enter / Shift+Enter for next / previous, Esc to close).
+- **Drag a file** from Explorer into the box to mention it by path (`@C:/…`); dropped images are referenced as `[image: path]`.
+- The session header shows the **context size** of the agent's latest turn (for example `27k ctx · 3%`), like Claude Code's context readout (Claude-driven agents; Codex does not report it).
 
 Click **show output** on the working line to see the step in progress and what it has printed so far. In finished turns, expand a tool summary and click any step marked ▸ to see its output (command output for Codex, tool results for Claude).
 

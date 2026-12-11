@@ -7,6 +7,10 @@
   --bg-4: #3e3d39;
   --line: #3a3935;
   --line-soft: #ffffff0d;
+  --code-bg: #1c1b1a;
+  --inline-code-bg: #ffffff12;
+  --diff-add: #a8dcb5;
+  --diff-del: #f0b0aa;
   --text: #ece9e3;
   --text-2: #c9c5bd;
   --muted: #9a958c;
@@ -481,7 +485,7 @@ code,
   padding: 1px 0;
 }
 .output-pre {
-  background: #1c1b1a;
+  background: var(--code-bg);
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 10px 12px;
@@ -804,7 +808,7 @@ code,
 }
 .dl-del {
   background: #ec7b721c;
-  color: #f4c7c2;
+  color: var(--diff-del);
   padding: 0 12px;
 }
 .dl-hunk {
@@ -1049,12 +1053,12 @@ textarea {
 .md code {
   font-family: var(--mono);
   font-size: 12.5px;
-  background: #ffffff12;
+  background: var(--inline-code-bg);
   border-radius: 4px;
   padding: 1px 5px;
 }
 .md-pre {
-  background: #1c1b1a;
+  background: var(--code-bg);
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 10px 12px;
@@ -1460,3 +1464,103 @@ h3 {
 .auto-approve { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); padding: 4px 2px; cursor: pointer; }
 .delegation-queue.empty { padding: 0 0 4px; }
 .auto-approve-row { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+
+/* Inline edit diffs (Claude Code's Update(file) block) */
+.inline-diff { font-family: var(--mono); font-size: 12px; background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; margin: 4px 0 8px; padding: 6px 0; max-height: 360px; overflow: auto; white-space: pre; }
+.inline-diff > div { padding: 0 10px; }
+.inline-diff .add { color: var(--diff-add); background-color: rgba(108, 194, 138, 0.12); }
+.inline-diff .del { color: var(--diff-del); background-color: rgba(236, 123, 114, 0.12); }
+.inline-diff .ctx { color: var(--muted); }
+.diff-count { color: var(--muted); font-family: var(--mono); font-size: 12px; }
+
+/* Agent to-do list pinned above the composer */
+.todo-list { border: 1px solid var(--line); border-radius: 10px; background: var(--bg-2); padding: 6px 10px; margin: 0 0 8px; font-size: 13px; }
+.todo-head { all: unset; cursor: pointer; color: var(--text-2); font-weight: 600; }
+.todo-list ul { list-style: none; margin: 4px 0 0; padding: 0; max-height: 180px; overflow: auto; }
+.todo { display: flex; gap: 8px; padding: 1px 0; color: var(--text-2); }
+.todo.completed { color: var(--muted); text-decoration: line-through; }
+.todo.in_progress { color: var(--text); font-weight: 600; }
+.todo-box { width: 1em; flex: none; color: var(--muted); }
+.todo.in_progress .todo-box { color: var(--accent); }
+.todo.completed .todo-box { color: var(--ok); }
+
+/* Mode hint under the composer, shift+tab to cycle */
+.composer-footer { padding: 2px 14px 6px; font-size: 12px; }
+.mode-hint.auto { color: var(--text-2); }
+.mode-hint.run { color: var(--warn); }
+.mode-hint.plan { color: #8fb3e8; }
+
+/* Copy buttons on code blocks and messages (shown on hover) */
+.md-pre-wrap { position: relative; }
+.turn-agent { position: relative; }
+.copy-btn { position: absolute; top: 6px; right: 6px; opacity: 0; transition: opacity 0.12s; background: var(--bg-3); color: var(--text-2); border: 1px solid var(--line); border-radius: 6px; font-size: 11px; padding: 2px 8px; cursor: pointer; z-index: 1; }
+.md-pre-wrap:hover > .copy-btn, .turn-agent:hover > .turn-copy { opacity: 1; }
+.copy-btn:hover { color: var(--text); background: var(--bg-4); }
+.turn-copy { top: 0; right: 0; }
+.plan-tag { margin-left: 8px; color: #8fb3e8; font-size: 11px; font-weight: 600; }
+.lead-started { display: flex; gap: 8px; margin: -2px 0 6px 18px; }
+.title-input { font-size: 18px; font-weight: 600; background: var(--bg-2); color: var(--text); border: 1px solid var(--accent); border-radius: 6px; padding: 2px 8px; min-width: 320px; flex: 1; }
+
+/* Light theme (Settings -> Appearance, or the system setting) */
+:root[data-theme='light'] {
+  --bg: #faf9f5;
+  --bg-side: #f2f0e8;
+  --bg-2: #ffffff;
+  --bg-3: #efede5;
+  --bg-4: #e6e3d8;
+  --line: #e0dcd0;
+  --line-soft: #0000000d;
+  --text: #1f1e1d;
+  --text-2: #3d3a35;
+  --muted: #7a756c;
+  --accent: #c96442;
+  --accent-soft: #c964421f;
+  --ok: #2f8a56;
+  --bad: #c4493f;
+  --warn: #9a6a12;
+  --self: #8a7a1c;
+  --code-bg: #f4f2ec;
+  --inline-code-bg: #0000000f;
+  --diff-add: #1f6b3d;
+  --diff-del: #9c2f26;
+  color-scheme: light;
+}
+:root[data-theme='light'] .btw { background: #00000005; }
+:root[data-theme='light'] .send-btn, :root[data-theme='light'] .btn.primary { color: #ffffff; }
+:root[data-theme='light'] .spinner.small { border-color: #ffffff; border-top-color: transparent; }
+.theme-picker { display: flex; gap: 18px; }
+.streaming .turn-copy { display: none; }
+
+/* Ctrl+F find bar */
+.find-bar { position: fixed; top: 122px; right: 28px; z-index: 50; display: flex; align-items: center; gap: 4px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; padding: 4px 6px; box-shadow: 0 6px 24px #0000004d; }
+.find-bar input { background: transparent; border: 0; outline: none; color: var(--text); font: inherit; width: 220px; padding: 4px 6px; }
+.find-count { min-width: 40px; text-align: right; }
+.ctx-chip { font-family: var(--mono); font-size: 12px; }
+
+/* Markdown tables, quotes and rules */
+.md-table-wrap { overflow-x: auto; margin: 6px 0 10px; }
+.md-table { border-collapse: collapse; font-size: 13px; }
+.md-table th, .md-table td { border: 1px solid var(--line); padding: 4px 10px; vertical-align: top; }
+.md-table th { background: var(--bg-2); font-weight: 600; }
+.md-quote { margin: 6px 0; padding: 2px 12px; border-left: 3px solid var(--line); color: var(--text-2); }
+.md-hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
+.thinking { margin: 4px 0; color: var(--muted); font-size: 13px; }
+.thinking > summary { cursor: pointer; font-style: italic; list-style: none; }
+.thinking > summary::-webkit-details-marker { display: none; }
+.thinking-body { white-space: pre-wrap; font-style: italic; padding: 4px 0 4px 14px; border-left: 2px solid var(--line); margin-top: 4px; }
+.side-day { font-size: 11px; color: var(--muted); padding: 10px 12px 2px; text-transform: none; letter-spacing: 0.02em; }
+.shortcut-overlay { position: fixed; inset: 0; background: #00000066; z-index: 60; display: flex; align-items: center; justify-content: center; }
+.shortcut-card { background: var(--bg-2); border: 1px solid var(--line); border-radius: 14px; padding: 18px 22px; min-width: 460px; box-shadow: 0 12px 40px #00000066; }
+.shortcut-card h3 { margin: 0 0 10px; }
+.shortcut-card td { padding: 4px 10px 4px 0; vertical-align: top; color: var(--text-2); }
+.kbd-cell { white-space: nowrap; }
+.turn-images { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.image-thumb { max-height: 96px; max-width: 160px; border-radius: 6px; border: 1px solid var(--line); cursor: zoom-in; object-fit: cover; }
+.image-chip { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
+.image-overlay { position: fixed; inset: 0; background: #000000b3; z-index: 70; display: flex; align-items: center; justify-content: center; cursor: zoom-out; }
+.image-overlay img { max-width: 90vw; max-height: 90vh; border-radius: 8px; }
+.context-menu { position: fixed; z-index: 80; background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; padding: 4px; min-width: 170px; box-shadow: 0 8px 28px #00000059; display: flex; flex-direction: column; }
+.context-menu button { all: unset; cursor: pointer; padding: 6px 10px; border-radius: 6px; color: var(--text); font-size: 13px; }
+.context-menu button:hover { background: var(--bg-3); }
+.queued { display: flex; gap: 10px; align-items: baseline; }
+.retry-btn { margin-left: 10px; }

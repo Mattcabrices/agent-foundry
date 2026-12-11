@@ -3,8 +3,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { api, type AgentInfo } from './api.ts';
 import { SessionHelpers } from './session-helpers.tsx';
 import { ChipSelect, Composer } from './common.tsx';
-import { AgentTurn, BtwTurn, UserTurn, Working } from './transcript.tsx';
+import { AgentTurn, BtwTurn, ToolSummary, UserTurn, Working, type ToolItem } from './transcript.tsx';
 import { CommandMenu, helpText, LEAD_COMMANDS, parseInput } from './commands.tsx';
+import { planRequest } from './session.tsx';
 import type { TeamSetup } from './team.tsx';
 
 type ToastFn = (tone: 'ok' | 'error' | 'info', text: string) => void;
@@ -33,8 +34,12 @@ export function LeadSession({
 }) {
   const [items, setItems] = useState<LeadItem[]>([]);
   const [asides, setAsides] = useState<Array<{ q?: string; a?: string; src?: string }>>([]);
+  const [partial, setPartial] = useState('');
+  const [planMode, setPlanMode] = useState(false);
+  useEffect(() => api.on('foundry:lead-partial', (p: { repo: string; text: string }) => { if (p.repo === repo) setPartial(p.text); }), [repo]);
   const [running, setRunning] = useState(false);
   const [busy, setBusy] = useState(false);
+  useEffect(() => { if (!busy) setPartial(''); }, [busy]);
   const [leadAgent, setLeadAgent] = useState('claude');
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [model, setModel] = useState('opus');
@@ -167,71 +172,50 @@ export function LeadSession({
               <p className="muted small">Example: “Add CSV export to the reports page with tests, and document it.”</p>
             </div>
           )}
-          {items.map((it, i) => {
-            if (it.role === 'user') {
+          {leadBlocks(items).map((b, i) => {
+            if (b.kind === 'user') {
               lastSpeaker = 'you';
-              return <UserTurn key={i} text={it.text} />;
+              return <UserTurn key={i} text={b.text} />;
             }
-            if (it.role === 'assistant') {
+            if (b.kind === 'assistant') {
               const show = lastSpeaker !== 'lead';
               lastSpeaker = 'lead';
-              return <AgentTurn key={i} src="lead" text={it.text} showName={show} />;
+              return <AgentTurn key={i} src="lead" text={b.text} showName={show} />;
             }
-            if (it.role === 'tool') {
-              const taskRef = /#(\d+)/.exec(it.detail);
+            if (b.kind === 'tools') {
+              // Grouped like a task transcript; tasks the lead started stay one click away.
               return (
-                <div key={i} className="lead-tool">
-                  <span className="tool-dot" style={{ background: '#e0875c' }} />
-                  <span className="mono">{it.name}</span>
-                  <span className="muted">{it.detail}</span>
-                  {taskRef && (
-                    <button className="link-btn" onClick={() => openTask(Number(taskRef[1]))}>
-                      open #{taskRef[1]}
-                    </button>
+                <div key={i}>
+                  <ToolSummary src="lead" items={b.items} />
+                  {b.started.length > 0 && (
+                    <div className="lead-started">
+                      {b.started.map((n) => (
+                        <button key={n} className="link-btn" onClick={() => openTask(n)}>
+                          open #{n}
+                        </button>
+                      ))}
+                    </div>
                   )}
                 </div>
               );
             }
-            if (it.role === 'result') {
-              const started = /Started task #(\d+)/.exec(it.text);
-              return (
-                <details key={i} className={`tool-summary ${it.isError ? 'bad' : ''}`}>
-                  <summary>
-                    <span className="tool-dot" style={{ background: it.isError ? '#f06a6a' : '#8b8f98' }} />
-                    {it.isError ? 'Tool error' : 'Result'}
-                    <span className="tool-last">{it.text.split('\n')[0]}</span>
-                    {started && (
-                      <button
-                        className="link-btn"
-                        onClick={(e) => {
-                          e.preventDefault();
-                          openTask(Number(started[1]));
-                        }}
-                      >
-                        open #{started[1]}
-                      </button>
-                    )}
-                  </summary>
-                  <pre className="output-pre">{it.text}</pre>
-                </details>
-              );
-            }
             lastSpeaker = '';
             return (
-              <div key={i} className="step-line tone-plain faint">
-                <span className="step-mark">·</span>
-                {it.text}
+              <div key={i} className={`step-line ${b.isError ? 'tone-bad' : 'tone-plain faint'}`}>
+                <span className="step-mark">{b.isError ? '✗' : '·'}</span>
+                {b.text}
               </div>
             );
           })}
           {asides.map((x, i) => <BtwTurn key={`btw${i}`} question={x.q} answer={x.a} src={x.src} />)}
+          {busy && partial && <div className="streaming"><AgentTurn src="lead" text={partial + ' ▍'} showName /></div>}
           {busy && <Working label="Lead is working" onStop={interrupt} latest={leadLatest(items)} />}
         </div>
       </div>
 
       <div className="session-composer">
         {items.length > 0 && <SessionHelpers repo={repo} toast={toast} />}
-        <CommandMenu value={text} commands={LEAD_COMMANDS} agents={agents} onPick={setText} />
+        <CommandMenu value={text} commands={LEAD_COMMANDS} agents={agents} onPick={setText} repo={repo} />
         <Composer
           allowWhileBusy
           value={text}
@@ -251,14 +235,28 @@ export function LeadSession({
                 );
               } else if (name === 'stop') { interrupt(); setText(''); }
               else if (name === 'help') { setAsides((a) => [...a, { a: helpText(LEAD_COMMANDS), src: 'commands' }]); setText(''); }
+              else if (name === 'plan') {
+                if (!arg) { setPlanMode((m) => !m); setText(''); }
+                else void send(planRequest(arg)).then((sent) => { if (sent) setText(''); });
+              }
               else toast('error', `Unknown command /${name}. Type /help.`);
               return;
             }
             // @agent: the lead is told to hand this to that agent.
-            const t = input.agent ? `Have ${input.agent} do this (delegate it to ${input.agent}, do not do it yourself): ${input.text}` : input.text;
+            const base = input.agent ? `Have ${input.agent} do this (delegate it to ${input.agent}, do not do it yourself): ${input.text}` : input.text;
+            // Plan mode: the lead proposes a plan (no tasks started) and waits for your go-ahead.
+            const t = planMode && base ? planRequest(base) : base;
+            if (planMode && base) setPlanMode(false);
             if (!t) return;
             void send(t).then((sent) => { if (sent) setText(''); });
           }}
+          onShiftTab={() => setPlanMode((m) => !m)}
+          footer={
+            <span className={`mode-hint ${planMode ? 'plan' : 'auto'}`}>
+              {planMode ? '⏸ plan mode on: the lead proposes a plan and waits' : '⏵ delegating on'}
+              <span className="muted"> (shift+tab to cycle)</span>
+            </span>
+          }
           placeholder={items.length ? 'Continue… (/btw to ask on the side, @agent to hand work to one)' : 'Message the lead… (@agent to hand work to one)'}
           chips={
             <>
@@ -292,4 +290,34 @@ function leadLatest(items: LeadItem[]) {
     if (it.role === 'tool') return { text: `${it.name} ${it.detail}` };
   }
   return null;
+}
+
+type LeadBlock =
+  | { kind: 'user'; text: string }
+  | { kind: 'assistant'; text: string }
+  | { kind: 'tools'; items: ToolItem[]; started: number[] }
+  | { kind: 'system'; text: string; isError?: boolean };
+
+/** Consecutive tool calls and their results become one collapsible group, as in Claude Code. */
+function leadBlocks(items: LeadItem[]): LeadBlock[] {
+  const out: LeadBlock[] = [];
+  for (const it of items) {
+    const last = out[out.length - 1];
+    if (it.role === 'tool' || it.role === 'result') {
+      const group = last?.kind === 'tools' ? last : null;
+      const g = group ?? { kind: 'tools' as const, items: [], started: [] };
+      if (!group) out.push(g);
+      if (it.role === 'tool') g.items.push({ text: `${it.name.replace(/^mcp__foundry__/, '')} ${it.detail}`.trim() });
+      else {
+        const target = [...g.items].reverse().find((x) => x.out === undefined);
+        if (target) target.out = it.text;
+        else g.items.push({ text: it.isError ? 'Tool error' : 'Result', out: it.text });
+        for (const m of it.text.matchAll(/Started task #(\d+)/g)) g.started.push(Number(m[1]));
+      }
+      for (const m of (it.role === 'tool' ? it.detail : '').matchAll(/#(\d+)/g)) if (!g.started.includes(Number(m[1]))) g.started.push(Number(m[1]));
+    } else if (it.role === 'system') out.push({ kind: 'system', text: it.text });
+    else if (it.role === 'user') out.push({ kind: 'user', text: it.text });
+    else out.push({ kind: 'assistant', text: it.text });
+  }
+  return out;
 }

@@ -42,7 +42,9 @@ export class FeedTail {
     for (const l of lines) {
       if (!l.trim()) continue;
       try {
-        events.push(JSON.parse(l) as FeedEvent);
+        const e = JSON.parse(l) as FeedEvent;
+        // Step output, diffs, to-do lists and thinking are desktop-app detail; the terminal feed stays readable.
+        if (e.kind !== 'toolout' && e.kind !== 'diff' && e.kind !== 'todos' && e.kind !== 'thinking') events.push(e);
       } catch {
         /* partial write */
       }

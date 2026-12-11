@@ -13,6 +13,7 @@ function ground(agent: string, task: Task, cfg: FoundryConfig): string {
     `You are working in an isolated git worktree on branch \`${task.branch}\` (based on \`${task.baseBranch}\`).`,
     'Rules:',
     '- Only modify files inside this working directory.',
+    '- In messages, `@path` names a project file and `[image: <path>]` is a screenshot the user attached: open that image file to see it.',
     workerDelegation(task),
     '- Do not push, switch branches, or rewrite history. Agent Foundry commits your changes after you finish.',
     cfg.testCommand
