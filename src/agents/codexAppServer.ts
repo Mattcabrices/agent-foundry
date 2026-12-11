@@ -81,8 +81,11 @@ export async function runCodexAppServer(req: AgentRunRequest, command: string | 
       case 'fileChange':
         for (const ch of item.changes ?? []) {
           const kind = typeof ch.kind === 'string' ? ch.kind : (ch.kind?.type ?? '');
-          req.onEvent({ kind: 'tool', text: oneLine(`edit ${kind} ${ch.path ?? ''}`.replace(/\s+/g, ' '), 140) });
-          const diff = String(ch.diff ?? '').split('\n').filter((l) => !/^(---|\+\+\+|diff |index )/.test(l)).join('\n').trim();
+          // Paths relative to the task folder, like the other agents' tool lines.
+          const full = String(ch.path ?? '');
+          const rel = full.toLowerCase().startsWith(req.cwd.toLowerCase()) ? full.slice(req.cwd.length).replace(/^[\\/]+/, '') : full;
+          req.onEvent({ kind: 'tool', text: oneLine(`edit ${kind} ${rel}`.replace(/\s+/g, ' '), 140) });
+          const diff = String(ch.diff ?? '').split('\n').map((l) => l.replace(/\r$/, '')).filter((l) => !/^(---|\+\+\+|diff |index )/.test(l)).join('\n').trim();
           if (diff) req.onEvent({ kind: 'diff', text: diff.split('\n').slice(0, 400).join('\n') });
         }
         break;
