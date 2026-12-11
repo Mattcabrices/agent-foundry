@@ -505,6 +505,7 @@ export class Foundry {
     const updated = this.store.update(id, (t) => {
       t.status = res.ok || changed ? 'ready' : 'failed';
       if (res.ok) t.agent = agent;
+      t.lastTurnChanged = committed;
       // New code invalidates earlier review and test results.
       if (committed) {
         t.review = undefined;

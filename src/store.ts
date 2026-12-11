@@ -61,6 +61,8 @@ export interface DelegationRequest {
 export interface AgentBlock { reason: string; at: string }
 
 export interface Task {
+  /** Whether the agent's latest turn saved any changes (false: a question or plan; no checks needed). */
+  lastTurnChanged?: boolean;
   sessionKey?: string;
   archived?: boolean;
   applied?: Array<{ at: string; headSha: string; branch: string }>;

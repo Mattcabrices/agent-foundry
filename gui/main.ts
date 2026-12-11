@@ -1019,11 +1019,10 @@ const api: Record<string, Handler> = {
             const who = p.agent || f.store.get(id).agent;
             const extra = modelExtra(who, (p as any).model, (p as any).effort);
             const ff = extra ? taskFoundryWith(p.repo, id, extra) : f;
-            const wt = f.store.get(id).worktree;
-            const before = existsSync(wt) ? g.headSha(wt) : null;
             const t = await ff.fix(id, { agent: p.agent, message: p.message });
-            // A reply that changed nothing (a question, a plan) needs no new tests or review, as in Claude Code.
-            if (t.status !== 'failed' && before && existsSync(wt) && g.headSha(wt) === before) return t;
+            // A reply that changed nothing (a question, a plan, "open the dashboard") needs no new tests or review.
+            // Judged by the turn itself: continuing an applied task first moves it onto main, which is not the agent's change.
+            if (t.status !== 'failed' && t.lastTurnChanged === false) return t;
             return t.status === 'failed' ? t : ff.loop(id, { rounds: 0 });
           },
           (t: Task) => `#${id} ${t.status}: ${f.describeReview(t)}`,
