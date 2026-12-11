@@ -7,6 +7,13 @@ const isWin = process.platform === 'win32';
 /** Every agent/test process we started, so a dashboard can stop them all on quit. */
 const active = new Set<number>();
 
+/** Register a child started outside runProc, so Stop all and quitting still kill it. */
+export function trackProcess(pid: number | undefined, running: boolean): void {
+  if (!pid) return;
+  if (running) active.add(pid);
+  else active.delete(pid);
+}
+
 export function activeProcessCount(): number {
   return active.size;
 }
@@ -42,7 +49,7 @@ export function resolveCommand(name: string): Resolved | null {
 }
 
 /** Quote an argument for cmd.exe when we must use shell: true. */
-function cmdQuote(arg: string): string {
+export function cmdQuote(arg: string): string {
   if (arg === '') return '""';
   if (!/[\s"&|<>^()%!,;=]/.test(arg)) return arg;
   return '"' + arg.replace(/"/g, '""') + '"';

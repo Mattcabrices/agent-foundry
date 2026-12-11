@@ -3,6 +3,7 @@ import { agentEnv } from '../config.ts';
 import { resolveCommand, runProc } from '../proc.ts';
 import { oneLine } from '../ui.ts';
 import type { AgentAdapter, AgentRunRequest, AgentRunResult } from './types.ts';
+import { runCodexAppServer } from './codexAppServer.ts';
 
 /** Drives the OpenAI Codex CLI headlessly (`codex exec --json`). */
 export const codex: AgentAdapter = {
@@ -10,6 +11,8 @@ export const codex: AgentAdapter = {
 
   async run(req: AgentRunRequest): Promise<AgentRunResult> {
     const { config } = req;
+    // Opt-in: the app-server protocol streams the reply as it is written.
+    if (config.streaming) return runCodexAppServer(req, config.command ?? this.defaultCommand);
     const cmd = resolveCommand(config.command ?? this.defaultCommand);
     if (!cmd) throw new Error(`Cannot find "${config.command ?? this.defaultCommand}" on PATH`);
 

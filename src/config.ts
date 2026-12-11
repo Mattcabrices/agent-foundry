@@ -48,6 +48,8 @@ export interface AgentConfig {
   allowedTools?: string[];
   /** codex: sandbox when writing code. */
   sandbox?: string;
+  /** codex: run through the experimental `codex app-server` protocol, which streams replies live (opt-in). */
+  streaming?: boolean;
   extraArgs?: string[];
   timeoutMinutes?: number;
   /**

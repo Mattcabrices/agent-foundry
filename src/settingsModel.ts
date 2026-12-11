@@ -130,6 +130,9 @@ export function settingRows(cfg: FoundryConfig): SettingRow[] {
       row({ section: 'Agents', label: `${a}: model`, path: ['agents', a, 'model'], type: 'text', options: modelSuggestions(cfg.agents[a]), rule: 'agent', help: 'Model id. Empty = its env file / CLI default.' }),
       row({ section: 'Agents', label: `${a}: effort`, path: ['agents', a, 'effort'], type: 'enum', options: ['', ...EFFORTS], rule: 'agent', help: 'Reasoning effort. Higher = better on hard work, more usage.' }),
     );
+    if (cfg.agents[a]?.kind === 'codex') {
+      rows.push(row({ section: 'Agents', label: `${a}: streaming (experimental)`, path: ['agents', a, 'streaming'], type: 'bool', rule: 'agent', help: 'Run Codex through its experimental app-server protocol so replies stream in live (plus diffs and context size). Off = the stable codex exec driver.' }));
+    }
   }
   for (const kind of Object.keys(TASK_KINDS)) {
     rows.push(row({ section: 'Routing', label: kind, path: ['routing', kind], type: 'agent', rule: 'project', help: TASK_KINDS[kind] }));
@@ -162,7 +165,8 @@ export function evaluateSettings(d: SettingsDraft): SettingsView {
   const names = Object.keys(eff.agents);
   const rows = settingRows(eff).map((r) => {
     let value = getIn(eff, r.path);
-    if (r.type === 'bool' && r.path[0] === 'agents') value = value !== false;
+    // Agent switches default on (enabled), except opt-in ones such as Codex streaming.
+    if (r.type === 'bool' && r.path[0] === 'agents') value = r.path[2] === 'streaming' ? value === true : value !== false;
     let problem: string | undefined;
     if (r.type === 'agent' && typeof value === 'string') {
       const st = agentStatusFor(eff, value);
