@@ -35,6 +35,17 @@ import type { Task } from '../src/store.ts';
 
 const GUI_CONFIG = process.env.FOUNDRY_GUI_CONFIG ?? join(homedir(), '.foundry', 'gui.json');
 if (process.env.FOUNDRY_GUI_USER_DATA) app.setPath('userData', process.env.FOUNDRY_GUI_USER_DATA);
+
+// One window per user: a second launch (Start menu, taskbar) focuses the running app instead of starting another
+// copy that would also auto-approve and auto-merge in the same projects. The lock is per userData folder.
+const firstInstance = app.requestSingleInstanceLock();
+if (!firstInstance) app.quit();
+app.on('second-instance', () => {
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+});
 let win: BrowserWindow | null = null;
 const foundries = new Map<string, Foundry>();
 const ops = new Map<string, string>(); // `${repo}#${taskId|label}` → description
@@ -1400,6 +1411,7 @@ function createWindow(): void {
 }
 
 app.whenReady().then(() => {
+  if (!firstInstance) return; // another copy is running and was focused instead
   Menu.setApplicationMenu(null);
   // Windows shows notifications only for apps with an AppUserModelID.
   if (process.platform === 'win32') app.setAppUserModelId('dev.foundry.agent');
