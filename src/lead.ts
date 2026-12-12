@@ -80,7 +80,9 @@ export function leadMcpArgs(kind: AgentKind, mcp: McpCommand): string[] {
   if (kind === 'codex') {
     const args = ['-c', `mcp_servers.foundry.command=${JSON.stringify(mcp.command)}`,
       '-c', `mcp_servers.foundry.args=${JSON.stringify(mcp.args)}`,
-      '-c', 'features.multi_agent=false', '-c', 'mcp_servers.foundry.required=true', '-c', 'mcp_servers.foundry.tool_timeout_sec=1800'];
+      '-c', 'features.multi_agent=false', '-c', 'mcp_servers.foundry.required=true', '-c', 'mcp_servers.foundry.tool_timeout_sec=1800',
+      // A background run cannot answer Codex's approval prompts, so the lead's own Foundry tools are pre-approved.
+      '-c', 'mcp_servers.foundry.default_tools_approval_mode="approve"'];
     for (const [key, value] of Object.entries(mcp.env ?? {})) args.push('-c', `mcp_servers.foundry.env.${key}=${JSON.stringify(value)}`);
     return args;
   }

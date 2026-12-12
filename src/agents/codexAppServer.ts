@@ -20,7 +20,8 @@ export async function runCodexAppServer(req: AgentRunRequest, command: string | 
   if (!cmd) throw new Error(`Cannot find "${command ?? 'codex'}" on PATH`);
   const sandbox = req.mode === 'review' ? 'read-only' : (config.sandbox ?? 'workspace-write');
   const effort = config.effort ? (config.effort === 'max' ? 'xhigh' : config.effort) : undefined;
-  const args = ['app-server', '-c', 'features.multi_agent=false', ...browserMcpOverrides(req)];
+  // Config overrides from the agent (e.g. the lead's Foundry tools) apply here too; exec-only flags are skipped.
+  const args = ['app-server', '-c', 'features.multi_agent=false', ...browserMcpOverrides(req), ...configOverrides(config.extraArgs ?? [])];
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const k of agentEnv(config).unset) delete env[k];
   Object.assign(env, agentEnv(config).env);
@@ -233,4 +234,15 @@ export async function runCodexAppServer(req: AgentRunRequest, command: string | 
     durationMs: Date.now() - started,
     error: ok ? undefined : oneLine(failure ?? (status === 'interrupted' ? 'interrupted' : stderr || `turn ${status}`), 400),
   };
+}
+
+/** The `-c key=value`, `--enable` and `--disable` pairs from extraArgs: the flags `codex app-server` accepts. */
+function configOverrides(extra: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < extra.length; i++) {
+    const a = extra[i];
+    if ((a === '-c' || a === '--config' || a === '--enable' || a === '--disable') && i + 1 < extra.length) out.push(a, extra[++i]);
+    else if (/^--(config|enable|disable)=/.test(a)) out.push(a);
+  }
+  return out;
 }
