@@ -244,7 +244,7 @@ When an agent asks for a helper (for example Codex asking Claude to review), the
 
 ### Browser for agents
 
-**Settings → Browser → Browser for agents** gives Claude, DeepSeek and Codex a real browser for their runs (Microsoft's Playwright MCP server, driving the installed Edge with a fresh in-memory profile: none of your cookies or logins). Agents can open pages (for example your dev server), click, type, read and take screenshots; the session's **◫ Browser** pane shows the screenshots, newest first. It runs hidden unless you tick **Show the browser window**. Off by default: web pages can contain text meant to steer an agent. Needs `npm install -g @playwright/mcp` once. Gemini is not included (its CLI has no per-run way to add tools).
+**Settings → Browser → Browser for agents** gives Claude, DeepSeek and Codex a real browser for their runs (Microsoft's Playwright MCP server, driving the installed Edge with a fresh in-memory profile: none of your cookies or logins). Agents can open pages (for example your dev server), click, type, read and take screenshots; the session's **◫ Browser** pane shows the screenshots, newest first. It runs hidden unless you tick **Show the browser window**. Off by default: web pages can contain text meant to steer an agent. Needs `npm install -g @playwright/mcp` once. For Codex this also opens the web its sandbox normally blocks, since the browser runs outside that sandbox. Not included: Gemini (its CLI has no documented per-run way to add tools, and its own browser tools are not available in background runs) and the lead chat.
 
 ### Auto-merge
 
